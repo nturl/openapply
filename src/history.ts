@@ -1,4 +1,5 @@
-import { addEvent, getApplication, getDb, insertHistoryJob, setApplication } from "./db.js";
+import { createHash } from "node:crypto";
+import { addEvent, getApplication, getDb, insertHistoryJob, listApplications, setApplication } from "./db.js";
 import { companyKeys, fold, isApplied, sameCompany } from "./prior.js";
 import { STATUSES } from "./track.js";
 import type { ApplicationStatus } from "./types.js";
@@ -113,4 +114,63 @@ export function logAppliedOffsite(r: { company: string; title: string; url?: str
     if (!byUrl.has(urlOf(rec.url)) && jobs.some(j => sameCompany(j.company, rec.company) && sameTitle(j.title, rec.title))) rec.url = undefined;
   }
   return importHistory([rec]);
+}
+
+/** Portable exports are limited to dated, recorded submissions; never export drafts, fills or approval codes. */
+export const HISTORY_EXPORT_FORMATS = ["history", "tracker"] as const;
+export type HistoryExportFormat = typeof HISTORY_EXPORT_FORMATS[number];
+const SUBMITTED_STATUSES = ["submitted", "interview", "offer", "rejected", "withdrawn", "ghosted"] as const;
+type SubmittedStatus = typeof SUBMITTED_STATUSES[number];
+type TrackerStatus = "applied" | "interview" | "offer" | "rejected";
+const TRACKER_STATUS: Record<SubmittedStatus, TrackerStatus | null> = {
+  submitted: "applied", interview: "interview", offer: "offer", rejected: "rejected",
+  withdrawn: null, ghosted: null,
+};
+
+export interface TrackerHistoryRecord {
+  external_id: string;
+  company_name: string;
+  job_title: string;
+  date_applied: string;
+  job_link?: string;
+  status: TrackerStatus | null;
+  source_status: SubmittedStatus;
+  updated_at: string;
+}
+
+/** Only share public HTTP(S) posting links without embedded credentials or potentially private query/fragment data. */
+function exportUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
+    return value;
+  } catch { return undefined; }
+}
+
+export function exportHistory(format: HistoryExportFormat = "history"):
+  { records: HistoryRecord[] } | { schema_version: 1; source: "openapply"; records: TrackerHistoryRecord[] } {
+  if (!HISTORY_EXPORT_FORMATS.includes(format)) throw new Error("Unknown history export format; use history or tracker");
+  const records: Array<{ history: HistoryRecord; tracker: TrackerHistoryRecord }> = [];
+  for (const row of listApplications([...SUBMITTED_STATUSES])) {
+    const { job, submittedAt } = row;
+    if (!job || !submittedAt || !Number.isFinite(Date.parse(submittedAt))) continue;
+    if (!job.company.trim() || !job.title.trim()) continue;
+    const url = exportUrl(job.url);
+    const status = row.status as SubmittedStatus;
+    records.push({
+      history: {
+        company: job.company, title: job.title, appliedAt: submittedAt, status, ...(url ? { url } : {}),
+      },
+      tracker: {
+        external_id: createHash("sha256").update(row.jobId).digest("hex"),
+        company_name: job.company, job_title: job.title, date_applied: new Date(submittedAt).toISOString(),
+        ...(url ? { job_link: url } : {}), status: TRACKER_STATUS[status], source_status: status, updated_at: row.updatedAt,
+      },
+    });
+  }
+  // Database query order is not stable when timestamps tie. Sort by the opaque stable identifier.
+  records.sort((a, b) => a.tracker.external_id.localeCompare(b.tracker.external_id));
+  return format === "tracker"
+    ? { schema_version: 1, source: "openapply", records: records.map(r => r.tracker) }
+    : { records: records.map(r => r.history) };
 }

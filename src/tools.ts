@@ -7,7 +7,7 @@ import { listMatches } from "./match.js";
 import { tailoringBrief, savePack, loadPack } from "./tailor.js";
 import { inspectForm, fillForm, submitForm, closeBrowser } from "./apply/engine.js";
 import { saveJob, updateStatus, pipeline } from "./track.js";
-import { HISTORY_STATUSES, importHistory, logAppliedOffsite } from "./history.js";
+import { HISTORY_EXPORT_FORMATS, HISTORY_STATUSES, exportHistory, importHistory, logAppliedOffsite } from "./history.js";
 import { appliedRows, priorFields } from "./prior.js";
 import { OUTCOME_KINDS, ageOutProposals, applyOutcomes } from "./outcomes.js";
 import { sync } from "./sync.js";
@@ -278,6 +278,13 @@ export function registerTools(server: McpServer): void {
     jobId: a.jobId, status: a.status, updatedAt: a.updatedAt, submittedAt: a.submittedAt, notes: a.notes, source: a.source,
     title: a.job?.title, company: a.job?.company, url: a.job?.url,
   }))));
+
+  server.registerTool("export_history", {
+    title: "Export application history",
+    description: "Export dated application history locally as JSON. The history format can be re-imported; tracker uses snake_case fields and a stable external ID. No notes, resumes, approval codes, or network calls. Only call when the user requests export; review before sharing.",
+    inputSchema: { format: z.enum(HISTORY_EXPORT_FORMATS).optional() },
+    annotations: RO,
+  }, wrap(({ format }) => exportHistory(format)));
 
   server.registerTool("import_history", {
     title: "Import application history",
