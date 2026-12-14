@@ -168,6 +168,23 @@ test("fetchFullDescription: ashby refetches the board once (memoized) and finds 
   assert.equal(calls.length, 2); // cache cleared, refetched
 });
 
+test("ashby: isRemote on a Hybrid posting does not make it remote, a remote secondary location does", async () => {
+  const posting = (id: string, location: string, extra: any = {}) => ({
+    id, title: "Engineer", location, isListed: true, isRemote: true, workplaceType: "Hybrid",
+    descriptionPlain: "This opportunity is Hybrid working from our NYC Office (Soho).\n\nBenefits\n- Work from home reimbursement",
+    jobUrl: "https://jobs.ashbyhq.com/nyco/" + id, ...extra,
+  });
+  mock([["posting-api/job-board/nyco", { organizationName: "NYCo", jobs: [
+    posting("h1", "New York City"),
+    posting("h2", "New York City", { secondaryLocations: [{ location: "Remote (US)" }] }),
+    posting("r1", "Anywhere", { workplaceType: "Remote" }),
+    posting("o1", "Boston", { workplaceType: null }),
+  ] }]]);
+  const jobs = await BOARD_SOURCES.ashby!("nyco");
+  const remote = Object.fromEntries(jobs.map(j => [j.id.split(":")[2], j.remote]));
+  assert.deepEqual(remote, { h1: false, h2: true, r1: true, o1: true });
+});
+
 test("fetchFullDescription: workable, recruitee (detail + list fallback), smartrecruiters", async () => {
   mock([["/api/v2/accounts/mito/jobs/ABC123", fx("workable-detail")]]);
   const w = await fetchFullDescription(stubJob("workable", "mito", "ABC123") as any);
@@ -201,6 +218,48 @@ test("getJobFull: hydrates once, stores it, and reports complete", async () => {
   assert.equal(calls.length, 1, "second call is local");
   assert.equal(again!.description, full!.description);
   assert.equal(await getJobFull("nope:x:1"), undefined);
+});
+
+test("getJobFull: the full posting backfills an empty salary and a missed remote flag, never overwrites them", async () => {
+  const j = hydrate(stubJob("greenhouse", "acme", "pay1"));
+  assert.equal(j.salaryMax, undefined);
+  assert.equal(j.remote, false);
+  mock([["/v1/boards/acme/jobs/pay1", { content: "&lt;p&gt;" + words(400) + " This is a fully remote role. The pay range is $140,000 - $180,000&lt;/p&gt;" }]]);
+  await getJobFull(j.id);
+  const after = db.getJob(j.id)!;
+  assert.equal(after.salaryMin, 140000);
+  assert.equal(after.salaryMax, 180000);
+  assert.equal(after.salaryCurrency, "USD");
+  assert.equal(after.remote, true);
+
+  const kept = hydrate(stubJob("greenhouse", "acme", "pay2", { salaryMin: 100000, salaryMax: 120000, salaryCurrency: "USD" }));
+  mock([["/v1/boards/acme/jobs/pay2", { content: words(400) + " Range $140,000 - $180,000" }]]);
+  await getJobFull(kept.id);
+  assert.equal(db.getJob(kept.id)!.salaryMax, 120000);
+  assert.equal(db.getJob(kept.id)!.remote, false);
+});
+
+test("a re-sync keeps the backfilled salary and remote; a board salary replaces it; the board's own remote change still lands", async () => {
+  const j = hydrate(stubJob("greenhouse", "acme", "pay3"));
+  mock([["/v1/boards/acme/jobs/pay3", { content: words(400) + " This is a fully remote role. The pay range is $140,000 - $180,000" }]]);
+  await getJobFull(j.id);
+  db.upsertJobs([stubJob("greenhouse", "acme", "pay3")]); // board snippet again: no salary, remote false
+  let row = db.getJob(j.id)!;
+  assert.equal(row.salaryMax, 180000);
+  assert.equal(row.salaryCurrency, "USD");
+  assert.equal(row.remote, true);
+  db.upsertJobs([stubJob("greenhouse", "acme", "pay3", { salaryMin: 150000, salaryMax: 200000, salaryCurrency: "USD" })]);
+  row = db.getJob(j.id)!;
+  assert.equal(row.salaryMin, 150000);
+  assert.equal(row.salaryMax, 200000);
+
+  // remote that came from the board (the full text never says remote) follows the board
+  const b = hydrate(stubJob("greenhouse", "acme", "rem1", { remote: true }));
+  mock([["/v1/boards/acme/jobs/rem1", { content: words(400) + " Office in Boston." }]]);
+  await getJobFull(b.id);
+  assert.equal(db.getJob(b.id)!.remote, true);
+  db.upsertJobs([stubJob("greenhouse", "acme", "rem1", { remote: false })]);
+  assert.equal(db.getJob(b.id)!.remote, false);
 });
 
 test("getJobFull: 404 closes the job, network errors return the snippet, never throw", async () => {

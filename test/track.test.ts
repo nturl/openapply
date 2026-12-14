@@ -92,8 +92,8 @@ db.upsertJobs([jn("10"), jn("11"), jn("12", { title: "Dup Role" }), jn("13", { t
 
 test("notes: a pre-stamped note is not stamped twice", () => {
   const id = "greenhouse:acme:10";
-  const a = track.saveJob(id, "2026-10-12: chose not to send");
-  assert.match(a.notes!, /^\d{4}-\d{2}-\d{2}: chose not to send$/);
+  const a = track.saveJob(id, "2026-10-12: I chose not to send");
+  assert.match(a.notes!, /^\d{4}-\d{2}-\d{2}: I chose not to send$/);
   const b = track.saveJob(id, "plain");
   assert.match(b.notes!.split("\n")[1], /^\d{4}-\d{2}-\d{2}: plain$/);
 });
@@ -130,4 +130,32 @@ test("event text is readable, never raw JSON", () => {
   assert.equal(track.describeEvent(e("submitted", JSON.stringify({ summary: "Submitted" }))), "Submitted: Submitted");
   assert.equal(track.describeEvent(e("weird", JSON.stringify({ a: 1, b: "x" }))), "Weird: a: 1, b: x");
   assert.equal(track.describeEvent(e("status", "drafted")), "Moved to drafted");
+});
+
+test("event text reads as a plain sentence: no log syntax, no em dash, no (s)", () => {
+  const e = (kind: string, detail: string) => ({ id: 1, jobId: "x", at: "t", kind, detail });
+  const d = (kind: string, detail: string) => track.describeEvent(e(kind, detail));
+  // rows written before the wording changed still read well
+  assert.equal(d("draft", "Pack drafted (base resume — needs tailored cut?): base resume"), "Pack drafted on your base resume");
+  assert.equal(d("draft", "Pack drafted (base resume — needs tailored cut?)"), "Pack drafted on your base resume");
+  assert.equal(d("draft", "Pack drafted (base resume — needs tailored cut?): ai resume"), "Pack drafted on your ai resume");
+  assert.equal(d("pack", "0 warning(s), resume user PDF, cover letter"), "Pack saved, no warnings");
+  assert.equal(d("pack", "1 warning(s), resume 2 page(s)"), "Pack saved, 1 warning");
+  assert.equal(d("pack", "Edited in dashboard: 1 answer(s), 3 warning(s)"), "Edited in dashboard: 1 answer, 3 warnings");
+  assert.equal(d("pack", "Form read: 2 required question(s) added as TODO"), "Form read: 2 required questions added as TODO");
+  assert.equal(d("outreach", "draft edited: linkedin to Ryan Kosko at Hatch"), "LinkedIn note to Ryan Kosko edited");
+  assert.equal(d("outreach", "draft edited: LinkedIn connect note to Barak Turns at Venn (1 voice note)"), "LinkedIn connect note to Barak Turns edited");
+  assert.equal(d("outreach", "draft ready: email to Ann Lee"), "Email to Ann Lee drafted");
+  assert.equal(d("outreach", "linkedin to Ann Lee at Acme"), "LinkedIn note to Ann Lee sent");
+  assert.equal(d("outreach", "Ann Lee at Acme: replied"), "Ann Lee replied");
+  assert.equal(d("outreach", "follow-up 1 to Ann Lee"), "Follow-up 1 to Ann Lee");
+  for (const s of [d("draft", "Pack drafted on your base resume"), d("pack", "2 warnings")]) assert.doesNotMatch(s, /—|\(s\)|^\w+: /);
+});
+
+test("channelLabel writes channel names one way", () => {
+  assert.equal(track.channelLabel("linkedin"), "LinkedIn");
+  assert.equal(track.channelLabel("LinkedIn connect note"), "LinkedIn connect note");
+  assert.equal(track.channelLabel("email"), "Email");
+  assert.equal(track.channelLabel("x"), "X");
+  assert.equal(track.channelLabel("twitter"), "X");
 });

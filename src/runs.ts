@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "no
 import { basename, join } from "node:path";
 import { addEvent, getApplication, getJob, kvGet, kvSet } from "./db.js";
 import { draftPrompt, whyUsPrompt } from "./draft-prompt.js";
-import { home, pkgRoot } from "./paths.js";
+import { claudeBin, home, pkgRoot } from "./paths.js";
 import { loadProfile } from "./profile.js";
 import { assertOwnResume, pickResume } from "./resume-track.js";
 import { loadPack, seedCommitments, writePack } from "./tailor.js";
@@ -31,12 +31,12 @@ export interface Run {
   result?: { filled: number; missing: string[]; warnings: string[]; screenshot?: string };
 }
 
-export const CLAUDE_BIN = process.env.OPENAPPLY_CLAUDE_BIN || "claude";
+export const CLAUDE_BIN = claudeBin();
 export const DRAFT_TOOLS = ["get_tailoring_brief", "company_brief", "get_job", "get_profile", "save_application_pack", "draft_why_us"]
   .map(t => `mcp__openapply__${t}`);
 /** The why-us run may only read its brief and save drafts. */
 export const WHYUS_TOOLS = ["mcp__openapply__draft_why_us"];
-export const DRAFTED_EVENT = "Pack drafted (base resume — needs tailored cut?)";
+export const DRAFTED_EVENT = "Pack drafted";
 
 export interface RunDeps {
   spawn?: (cmd: string, args: string[], opts: object) => ChildProcess;
@@ -48,6 +48,8 @@ export interface RunDeps {
 }
 
 const key = (jobId: string) => `run:${jobId}`;
+/** The name prompts call the user by: their preferred or first name, else "the user". */
+const userName = () => { const p = loadProfile(); return p?.preferredName?.trim() || p?.firstName?.trim() || "the user"; };
 const alive = (pid?: number) => {
   if (!pid) return false;
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -97,7 +99,7 @@ function finishDraft(jobId: string, run: Run, code: number | null, err?: string)
     }
     writePack(jobId, { ...pack, needsTailoredCut: true });
     seedCommitments(jobId);
-    addEvent(jobId, "draft", run.track ? `${DRAFTED_EVENT}: ${run.track} resume` : DRAFTED_EVENT);
+    addEvent(jobId, "draft", `${DRAFTED_EVENT} on your ${run.track ?? "base"} resume`);
     return put(jobId, { ...run, state: "done", endedAt: ended, error: undefined });
   }
   const error = err || (code ? `claude exited with code ${code} without saving a pack` : "The run ended without saving a pack");
@@ -148,7 +150,7 @@ export function startDraft(jobId: string, deps: RunDeps = {}): Run {
     if (!existsSync(pick.pdf)) throw new Error(`Resume PDF for the ${pick.track} track not found: ${pick.pdf}`);
     run = { ...run, track: pick.track, pdf: pick.pdf };
     const r = run;
-    const child = spawnClaude(jobId, "", draftPrompt(jobId, pick.pdf, pick.track, pick.reason), DRAFT_TOOLS, deps, (code, err) => finishDraft(jobId, r, code, err));
+    const child = spawnClaude(jobId, "", draftPrompt(jobId, pick.pdf, pick.track, pick.reason, userName()), DRAFT_TOOLS, deps, (code, err) => finishDraft(jobId, r, code, err));
     return put(jobId, { ...run, state: "running", pid: child.pid });
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
@@ -183,7 +185,7 @@ export function startWhyUs(jobId: string, question?: string, deps: RunDeps = {})
   if (question !== undefined && !Object.hasOwn(pack.answers, question)) throw new Error(`Not a question in this pack: ${question}`);
   const run = begin(jobId, "whyus");
   try {
-    const child = spawnClaude(jobId, ".whyus", whyUsPrompt(jobId, question), WHYUS_TOOLS, deps, (code, err) => finishWhyUs(jobId, run, code, err));
+    const child = spawnClaude(jobId, ".whyus", whyUsPrompt(jobId, question, userName()), WHYUS_TOOLS, deps, (code, err) => finishWhyUs(jobId, run, code, err));
     return put(jobId, { ...run, state: "running", pid: child.pid });
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
@@ -211,6 +213,7 @@ export function startFill(jobId: string, deps: RunDeps = {}, force = false): { r
       const warnings = [
         ...r.skipped.filter(s => s.reason.startsWith("fill failed") || s.key === "captcha").map(s => `${s.label}: ${s.reason}`),
         ...(r.captchaDetected || ins.captchaDetected ? ["CAPTCHA on the form: finish it yourself in the browser window"] : []),
+        ...(r.note ? [r.note] : []),
       ];
       return put(jobId, { ...run, state: "done", endedAt: new Date().toISOString(), result: { filled: r.filled.length, missing, warnings, screenshot: r.screenshot } });
     } catch (e) {

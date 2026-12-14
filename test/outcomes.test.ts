@@ -13,13 +13,13 @@ const job = (id: string, company: string, title: string) => ({
   id, ats: "greenhouse" as const, boardSlug: company.toLowerCase(), company, title, location: "New York, NY", remote: false,
   description: "d", url: `https://jobs.example/${id}`, applyUrl: `https://jobs.example/${id}`,
 });
-const CYBERDYNE = "greenhouse:cyberdyne:1", EF = "greenhouse:ef:1", HOOLI = "ashby:hooli:1", ACME = "greenhouse:acme:1";
+const MOTIVE = "greenhouse:motive:1", EF = "greenhouse:ef:1", TENEX = "ashby:tenex:1", ACME = "greenhouse:acme:1";
 const GLOBEX_A = "greenhouse:globex:1", GLOBEX_B = "greenhouse:globex:2", INITECH = "greenhouse:initech:1";
 const OLD = "greenhouse:old:1", OLDISH = "greenhouse:oldish:1", FRESH = "greenhouse:fresh:1", OLD_REJECTED = "greenhouse:oldrej:1";
 db.upsertJobs([
-  job(CYBERDYNE, "Cyberdyne", "Solutions Engineer"),
-  job(EF, "Example Foundation", "Product Engineer"),
-  job(HOOLI, "Hooli", "Forward Deployed Engineer"),
+  job(MOTIVE, "Motive", "Solutions Engineer"),
+  job(EF, "Ethereum Foundation", "Product Engineer"),
+  job(TENEX, "Tenex", "Forward Deployed Engineer"),
   job(ACME, "Acme", "Product Manager"),
   job(GLOBEX_A, "Globex", "Forward Deployed Engineer"),
   job(GLOBEX_B, "Globex", "Senior Forward Deployed Engineer"),
@@ -33,7 +33,7 @@ const daysAgo = (n: number) => new Date(Date.now() - n * 86400e3).toISOString();
 /** A mail date after the default submission (10 days ago), so these tests do not depend on the day they run. */
 const MAIL = daysAgo(2).slice(0, 10);
 const submitted = (id: string, days = 10) => db.setApplication(id, { status: "submitted", submittedAt: daysAgo(days) });
-for (const id of [CYBERDYNE, EF, HOOLI, GLOBEX_A, GLOBEX_B, INITECH]) submitted(id);
+for (const id of [MOTIVE, EF, TENEX, GLOBEX_A, GLOBEX_B, INITECH]) submitted(id);
 db.setApplication(ACME, { status: "drafted" });
 submitted(OLD, 60); submitted(OLDISH, 46); submitted(FRESH, 44);
 db.setApplication(OLD_REJECTED, { status: "rejected", submittedAt: daysAgo(90) });
@@ -41,72 +41,72 @@ db.setApplication(OLD_REJECTED, { status: "rejected", submittedAt: daysAgo(90) }
 const status = (id: string) => db.getApplication(id)!.status;
 
 test("a rejection moves submitted to rejected and leaves a dated note", () => {
-  const r = applyOutcomes([{ company: "Cyberdyne", kind: "rejected", date: MAIL, source_id: "mail-cyberdyne-1", snippet: "We decided to move forward with other candidates" }]);
+  const r = applyOutcomes([{ company: "Motive", kind: "rejected", date: MAIL, source_id: "mail-motive-1", snippet: "We decided to move forward with other candidates" }]);
   assert.equal(r.applied.length, 1);
-  assert.equal(r.applied[0].jobId, CYBERDYNE);
+  assert.equal(r.applied[0].jobId, MOTIVE);
   assert.equal(r.applied[0].from, "submitted");
   assert.equal(r.applied[0].to, "rejected");
-  assert.equal(status(CYBERDYNE), "rejected");
-  assert.match(db.getApplication(CYBERDYNE)!.notes!, /rejected/i);
+  assert.equal(status(MOTIVE), "rejected");
+  assert.match(db.getApplication(MOTIVE)!.notes!, /rejected/i);
   assert.deepEqual(r.skipped, []);
   assert.deepEqual(r.ambiguous, []);
 });
 
 test("replaying the same source_id is a no-op", () => {
-  const before = db.listEvents(CYBERDYNE).length;
-  const r = applyOutcomes([{ company: "Cyberdyne", kind: "rejected", date: MAIL, source_id: "mail-cyberdyne-1" }]);
+  const before = db.listEvents(MOTIVE).length;
+  const r = applyOutcomes([{ company: "Motive", kind: "rejected", date: MAIL, source_id: "mail-motive-1" }]);
   assert.equal(r.applied.length, 0);
   assert.equal(r.skipped.length, 1);
-  assert.equal(r.skipped[0].source_id, "mail-cyberdyne-1");
+  assert.equal(r.skipped[0].source_id, "mail-motive-1");
   assert.match(r.skipped[0].reason, /already/i);
-  assert.equal(db.listEvents(CYBERDYNE).length, before);
-  assert.equal(status(CYBERDYNE), "rejected");
+  assert.equal(db.listEvents(MOTIVE).length, before);
+  assert.equal(status(MOTIVE), "rejected");
 });
 
 test("an interview on a rejected row is skipped, never moved back", () => {
-  const before = db.listEvents(CYBERDYNE).length;
-  const r = applyOutcomes([{ company: "Cyberdyne", kind: "interview", date: "2026-11-05", source_id: "mail-cyberdyne-2" }]);
+  const before = db.listEvents(MOTIVE).length;
+  const r = applyOutcomes([{ company: "Motive", kind: "interview", date: "2026-11-05", source_id: "mail-motive-2" }]);
   assert.equal(r.applied.length, 0);
   assert.equal(r.skipped.length, 1);
   assert.match(r.skipped[0].reason, /rejected/);
-  assert.equal(status(CYBERDYNE), "rejected");
-  assert.equal(db.listEvents(CYBERDYNE).length, before);
-  assert.equal(db.kvGet("outcome:mail-cyberdyne-2"), undefined, "a skip records nothing, so a later fix can replay it");
+  assert.equal(status(MOTIVE), "rejected");
+  assert.equal(db.listEvents(MOTIVE).length, before);
+  assert.equal(db.kvGet("outcome:mail-motive-2"), undefined, "a skip records nothing, so a later fix can replay it");
 });
 
 test("an interview moves submitted to interview and records a dated interview event", () => {
-  const r = applyOutcomes([{ company: "Hooli", title: "FDE", kind: "interview", date: "2026-11-06T10:00", source_id: "mail-hooli-1", snippet: "Interview Fri Nov 6 10:00" }]);
+  const r = applyOutcomes([{ company: "Tenex", title: "FDE", kind: "interview", date: "2026-11-06T10:00", source_id: "mail-tenex-1", snippet: "Interview Fri Nov 6 10:00" }]);
   assert.equal(r.applied.length, 1);
-  assert.equal(status(HOOLI), "interview");
-  const ev = db.listEvents(HOOLI).find(e => e.kind === "interview");
+  assert.equal(status(TENEX), "interview");
+  const ev = db.listEvents(TENEX).find(e => e.kind === "interview");
   assert.ok(ev, "interview event");
   assert.match(ev!.detail!, /2026-11-06T10:00/);
   assert.match(ev!.detail!, /Interview Fri Nov 6/);
   // a second round on a row already at interview: no status move, a new dated event
-  const r2 = applyOutcomes([{ company: "Hooli", kind: "interview", date: "2026-11-12", source_id: "mail-hooli-2" }]);
+  const r2 = applyOutcomes([{ company: "Tenex", kind: "interview", date: "2026-11-12", source_id: "mail-tenex-2" }]);
   assert.equal(r2.applied.length, 1);
   assert.equal(r2.applied[0].to, "interview");
-  assert.equal(db.listEvents(HOOLI).filter(e => e.kind === "interview").length, 2);
-  assert.equal(JSON.parse(db.listEvents(HOOLI).find(e => e.detail?.includes("mail-hooli-2"))!.detail!).date_source, undefined, "no date_source sent, none written");
+  assert.equal(db.listEvents(TENEX).filter(e => e.kind === "interview").length, 2);
+  assert.equal(JSON.parse(db.listEvents(TENEX).find(e => e.detail?.includes("mail-tenex-2"))!.detail!).date_source, undefined, "no date_source sent, none written");
 });
 
 test("an interview keeps the sweep's date_source and mail_date in its event", () => {
   const r = applyOutcomes([
-    { company: "Hooli", kind: "interview", date: "2026-11-20T14:00", date_source: "invite", mail_date: "2026-11-13", source_id: "mail-hooli-3" },
-    { company: "Hooli", kind: "interview", date: "2026-11-14", date_source: "mail", source_id: "mail-hooli-4" },
+    { company: "Tenex", kind: "interview", date: "2026-11-20T14:00", date_source: "invite", mail_date: "2026-11-13", source_id: "mail-tenex-3" },
+    { company: "Tenex", kind: "interview", date: "2026-11-14", date_source: "mail", source_id: "mail-tenex-4" },
   ]);
   assert.equal(r.applied.length, 2);
-  const detail = (id: string) => JSON.parse(db.listEvents(HOOLI).find(e => e.detail?.includes(id))!.detail!);
-  assert.deepEqual(detail("mail-hooli-3"), { summary: "2026-11-20T14:00", date: "2026-11-20T14:00", source_id: "mail-hooli-3", date_source: "invite", mail_date: "2026-11-13" });
-  assert.deepEqual([detail("mail-hooli-4").date_source, detail("mail-hooli-4").mail_date], ["mail", undefined]);
+  const detail = (id: string) => JSON.parse(db.listEvents(TENEX).find(e => e.detail?.includes(id))!.detail!);
+  assert.deepEqual(detail("mail-tenex-3"), { summary: "2026-11-20T14:00", date: "2026-11-20T14:00", source_id: "mail-tenex-3", date_source: "invite", mail_date: "2026-11-13" });
+  assert.deepEqual([detail("mail-tenex-4").date_source, detail("mail-tenex-4").mail_date], ["mail", undefined]);
 });
 
 test("an interview keeps rescheduled_from when the outcome carries it", () => {
-  const r = applyOutcomes([{ company: "Hooli", kind: "interview", date: "2026-11-12T10:00", date_source: "invite", rescheduled_from: "2026-11-06T10:00", source_id: "mail-hooli-5" }]);
+  const r = applyOutcomes([{ company: "Tenex", kind: "interview", date: "2026-11-12T10:00", date_source: "invite", rescheduled_from: "2026-11-06T10:00", source_id: "mail-tenex-5" }]);
   assert.equal(r.applied.length, 1);
-  const detail = JSON.parse(db.listEvents(HOOLI).find(e => e.detail?.includes("mail-hooli-5"))!.detail!);
+  const detail = JSON.parse(db.listEvents(TENEX).find(e => e.detail?.includes("mail-tenex-5"))!.detail!);
   assert.equal(detail.rescheduled_from, "2026-11-06T10:00");
-  assert.equal(JSON.parse(db.listEvents(HOOLI).find(e => e.detail?.includes("mail-hooli-3"))!.detail!).rescheduled_from, undefined, "none sent, none written");
+  assert.equal(JSON.parse(db.listEvents(TENEX).find(e => e.detail?.includes("mail-tenex-3"))!.detail!).rescheduled_from, undefined, "none sent, none written");
 });
 
 test("two matching rows give ambiguous with no write", () => {
@@ -132,15 +132,15 @@ test("a drafted row is untouched", () => {
 });
 
 test("a rejection on a company with open outreach proposes closing it and leaves it unchanged", () => {
-  const sent = outreach.logOutreach({ company: "Example Foundation", person: "Sam", channel: "email" });
-  const draft = outreach.draftOutreach({ company: "example foundation", person: "Kim", channel: "email", message: "Hi Kim" });
-  const replied = outreach.logOutreach({ company: "Example Foundation", person: "Lee", channel: "email" });
+  const sent = outreach.logOutreach({ company: "Ethereum Foundation", person: "Sam", channel: "email" });
+  const draft = outreach.draftOutreach({ company: "ethereum foundation", person: "Kim", channel: "email", message: "Hi Kim" });
+  const replied = outreach.logOutreach({ company: "Ethereum Foundation", person: "Lee", channel: "email" });
   outreach.updateOutreach(replied.id, { status: "replied" });
-  const r = applyOutcomes([{ company: "Example Foundation", kind: "rejected", date: MAIL, source_id: "mail-ef-1" }]);
+  const r = applyOutcomes([{ company: "Ethereum Foundation", kind: "rejected", date: MAIL, source_id: "mail-ef-1" }]);
   assert.equal(status(EF), "rejected");
   const ids = r.proposals.map((p: { outreachId: number; action: string }) => { assert.equal(p.action, "close"); return p.outreachId; }).sort();
   assert.deepEqual(ids, [sent.id, draft.id].sort());
-  const list = outreach.listOutreach({ company: "Example Foundation" });
+  const list = outreach.listOutreach({ company: "Ethereum Foundation" });
   assert.equal(list.find(o => o.id === sent.id)!.status, "sent");
   assert.equal(outreach.listOutreach().find(o => o.id === draft.id)!.status, "draft");
 });

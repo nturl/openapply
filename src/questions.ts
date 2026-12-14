@@ -115,6 +115,11 @@ async function fetchQuestions(job: Job): Promise<FormField[] | undefined> {
   return undefined; // the rest: no public question source yet
 }
 
+/** The form questions as last read for this job, however old; never fetches. Undefined when never read. */
+export function cachedFormQuestions(jobId: string): FormField[] | undefined {
+  return kvGetJson<{ at: number; fields: FormField[] }>(cacheKey(jobId))?.fields;
+}
+
 /** The job's real form questions in form order, or undefined when they could not be read (never throws). Cached 12 hours. */
 export async function formQuestions(job: Job): Promise<FormField[] | undefined> {
   try {

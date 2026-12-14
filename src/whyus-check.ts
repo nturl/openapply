@@ -7,13 +7,16 @@ import { mentions } from "./truth.js";
 const WHY_US: RegExp[] = [
   /\bwhy (?:do|would) you (?:want|like|wish) to (?:work|join|be)\b/i,
   /\bwhy (?:are you|you're) (?:interested|excited|applying)\b/i,
-  /\bwhat (?:interests|excites|draws|attracts|motivates) you (?:in|about|to)\b/i,
+  /\b(?:tell us|describe|explain) why you(?:['’]re| are)? (?:interested|want|would like)\b/i,
   /\bwhat (?:makes|made) you (?:want to|interested in) (?:work|join|apply)/i,
   /\bwhy (?:this|our|the) (?:role|company|team|position|job|opportunity)\b/i,
   /\bwhy (?:us|here)\b\??\s*$/i,
 ];
+/** "What excites you about X": counts only when X is this company or the role ("working here", "this role", "us"). */
+const WHAT_DRAWS = /\bwhat (?:interests|excites|draws|attracts|motivates|motivated) you (?:(?:the )?most |particularly |especially )?(?:in|about|to)\s+(.{1,80})/i;
+const OWN_PLACE = /^(?:(?:working|being|to work|to join|joining|to apply|applying)\s+(?:(?:at|for|with|on|to|in)\s+)?)?(?:(?:this|our|the)\s+(?:role|company|team|position|job|opportunity|mission|product)|us|here)\b/i;
 /** "Why are you a good fit", "Why should we hire you": about the person, not the company. */
-const NOT_WHY_US = /\bwhy (?:are you a|are you the|should we|you\b)|\bgood fit\b|\bqualif/i;
+const NOT_WHY_US = /\bwhy (?:are you a|are you the|should we|you would be a)|\bgood fit\b|\bqualif/i;
 
 /**
  * Whether a form question asks why the user wants this company or role. "Why X?" counts only when X names the
@@ -23,6 +26,10 @@ export function isWhyUs(question: string, company?: string): boolean {
   const q = question.trim();
   if (!q || NOT_WHY_US.test(q)) return false;
   if (WHY_US.some(re => re.test(q))) return true;
+  const drawn = WHAT_DRAWS.exec(q)?.[1];
+  if (drawn && (OWN_PLACE.test(drawn) || (company && mentions(drawn, company)))) return true;
+  const place = /\bwhy is (.{1,60}?) the right (?:place|company|team|role|home|opportunity) for you\b/i.exec(q)?.[1];
+  if (place && (/^(?:this|(?:this|our|the) (?:role|company|team|position|job|opportunity))$/i.test(place) || (company && mentions(place, company)))) return true;
   const bare = /^why\s+(.{1,60}?)\s*\??$/i.exec(q)?.[1];
   return !!(bare && company && bare.split(/\s+/).length <= 5 && mentions(bare, company));
 }

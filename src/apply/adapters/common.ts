@@ -32,6 +32,8 @@ export interface ScanConfig {
   requiredSel?: string;
   /** Custom yes/no button groups (Ashby). */
   yesno?: string;
+  /** Block wrappers by section name: a field inside one is tagged with that section. */
+  sections?: Partial<Record<NonNullable<FormField["section"]>, string>>;
 }
 
 /**
@@ -50,6 +52,7 @@ function scan(cfg: ScanConfig): FormField[] {
   let n = 0;
   const nextKey = () => `oa-${++n}`;
   const skipped = (el: Element) => !!cfg.skip && !!el.closest(cfg.skip);
+  const sectionOf = (el: Element) => Object.entries(cfg.sections || {}).find(([, sel]) => !!sel && !!el.closest(sel))?.[0] as FormField["section"];
 
   const rawLabel = (el: Element): string => {
     const c = el.closest(cfg.container);
@@ -115,6 +118,8 @@ function scan(cfg: ScanConfig): FormField[] {
     const key = nextKey();
     el.setAttribute("data-oa-key", key);
     const f: FormField = { key, label: clean(raw), type: "text", required: isRequired(el, raw) };
+    const section = sectionOf(el);
+    if (section) f.section = section;
     if (tag === "textarea") f.type = "textarea";
     else if (tag === "select") {
       f.type = "select";
@@ -143,6 +148,7 @@ function scan(cfg: ScanConfig): FormField[] {
       type: first.type === "radio" ? "radio" : "checkbox",
       required: inputs.some(i => isRequired(i, raw)),
       options: inputs.map(optionText),
+      ...(sectionOf(first) ? { section: sectionOf(first) } : {}),
     });
   }
   // DOM order, so fields read top to bottom like the form.
@@ -169,10 +175,21 @@ async function optionTexts(opts: Locator[]): Promise<string[]> {
 
 /** Open a static dropdown and read its options (react-select style). Empty for async autocompletes. */
 export async function readComboOptions(page: Page, input: Locator, optionSel = '[role="option"]'): Promise<string[]> {
-  await input.click({ timeout: 3000 }).catch(() => {});
+  await openCombobox(input);
   const texts = await optionTexts(await visibleOptions(page, input, optionSel, 600));
   await input.press("Escape").catch(() => {});
   return texts.filter(Boolean);
+}
+
+/**
+ * Click a combobox; when something on the page keeps the click from landing (the live Greenhouse State dropdown timed
+ * out here), focus it and press ArrowDown, which opens a react-select menu from the keyboard.
+ */
+async function openCombobox(input: Locator): Promise<void> {
+  await input.click({ timeout: 3000 }).catch(async () => {
+    await input.focus().catch(() => {});
+    await input.press("ArrowDown").catch(() => {});
+  });
 }
 
 /**
@@ -191,7 +208,7 @@ export async function fillCombobox(page: Page, input: Locator, value: string, ha
     attempts.push(async () => { await input.fill(""); await input.pressSequentially(value.split(",")[0], { delay: 40 }); });
   }
   if (hasStaticOptions) attempts.push(() => input.fill(""));
-  await input.click();
+  await openCombobox(input);
   let opts: Locator[] = [];
   for (const attempt of attempts) {
     await attempt();

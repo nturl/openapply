@@ -2,6 +2,7 @@ import type { Board } from "./types.js";
 import { closeMissing, closeUnseenSince, kvSet, LAST_FULL_SYNC_KEY, recordBoardSync, upsertBoards, upsertJobs } from "./db.js";
 import { BOARD_SOURCES, FEED_SOURCES, loadBoards } from "./sources/index.js";
 import { isTruncated, NotFoundError, pool } from "./sources/http.js";
+import { boardCompany } from "./text.js";
 
 export interface SyncReport {
   boards: number; ok: number; failed: number; notFound: string[];
@@ -29,7 +30,12 @@ export async function sync(opts: {
       const fetchBoard = BOARD_SOURCES[b.ats];
       if (!fetchBoard) throw new Error(`no source for ${b.ats}`);
       const jobs = await fetchBoard(b.slug);
-      if (b.company) for (const j of jobs) j.company = b.company;
+      // a curated list name wins; a list name that is only the slug ("Ironcladhq") loses to the ATS's own name (text.ts boardCompany)
+      const names = new Map<string, string>(); // one answer per name the ATS gave: the slug fallback reads every posting
+      for (const j of jobs) {
+        if (!names.has(j.company)) names.set(j.company, boardCompany(b.slug, b.company, j.company, jobs.map(x => x.description)));
+        j.company = names.get(j.company)!;
+      }
       r.jobsSeen += jobs.length;
       r.newJobs += upsertJobs(jobs);
       // a capped fetch only saw part of the board: closing "missing" jobs would close the rest

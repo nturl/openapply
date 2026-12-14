@@ -253,7 +253,7 @@ function sectionOf(line: string): { key: string; heading: string } | undefined {
   return undefined;
 }
 
-const cols = (line: string) => line.split(/\t+| {3,}| \| /).map(s => s.trim()).filter(Boolean);
+const cols = (line: string) => line.split(/\t+| {3,}| \| /).map(s => s.trim().replace(/^\|\s*|\s*\|$/g, "")).filter(Boolean);
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function dateRange(line: string): { start: string; end: string; rest: string } | undefined {

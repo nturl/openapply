@@ -24,6 +24,7 @@ export const greenhouse = makeAdapter({
     container: ".field-wrapper, .eeoc__question__wrapper, .phone-input__country, .phone-input__phone, .file-upload, #application_form .field, fieldset",
     labelSel: ".upload-label, label.label, label.select__label, legend:not(.visually-hidden)",
     skip: ".iti__dropdown-content, .iti__search-input",
+    sections: { employment: ".employment--container", education: ".education--container" },
   },
   searchLabel: /^school$/i,
   submitSel: '#application-form button[type="submit"], #application_form #submit_app, button[type="submit"]',

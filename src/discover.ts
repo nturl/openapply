@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Ats, Board } from "./types.js";
-import { ensureHome, paths } from "./paths.js";
+import { ensureHome, paths, writeFileAtomic } from "./paths.js";
 import { BOARD_SOURCES, loadBoards, type BoardsFile } from "./sources/index.js";
 import { NotFoundError } from "./sources/http.js";
 import { parseWorkdayUrl, workdaySlugsIn, workdayTotal } from "./sources/workday.js";
@@ -80,5 +80,5 @@ export function addUserBoards(boards: Board[]): void {
     if (i < 0) list.push(entry);
     else if (b.company) list[i] = entry;
   }
-  writeFileSync(paths.userBoards, JSON.stringify(data, null, 2) + "\n");
+  writeFileAtomic(paths.userBoards, JSON.stringify(data, null, 2) + "\n");
 }

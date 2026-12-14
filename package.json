@@ -4,22 +4,31 @@
   "description": "Free, local, open-source job-search agent toolkit: search live roles, tailor resumes, fill and submit applications with your approval, track your pipeline. Works as an MCP server in Claude Code, Codex, Cursor and more.",
   "type": "module",
   "license": "MIT",
-  "author": "Noel Turlington",
-  "homepage": "https://noelturlington.xyz/openapply/",
-  "repository": { "type": "git", "url": "https://github.com/nturl/openapply.git" },
-  "bugs": { "url": "https://github.com/nturl/openapply/issues" },
-  "keywords": ["mcp", "job-search", "claude-code", "ai-agent", "playwright"],
-  "bin": { "openapply": "dist/cli.js", "openapply-mcp": "dist/mcp.js" },
-  "files": ["dist", "data", "templates", "ui", "examples"],
-  "engines": { "node": ">=22.5" },
+  "bin": {
+    "openapply": "dist/cli.js",
+    "openapply-mcp": "dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "data",
+    "templates",
+    "ui"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js dist/mcp.js",
+    "build": "tsc -p tsconfig.json && node -e \"for (const f of ['dist/cli.js', 'dist/mcp.js']) require('fs').chmodSync(f, 0o755)\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test 'test/**/*.test.ts'",
+    "test": "node --import tsx --test test/*.test.ts",
     "mcp": "tsx src/mcp.ts",
-    "cli": "tsx src/cli.ts"
+    "cli": "tsx src/cli.ts",
+    "release-check": "node scripts/release-check.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test && node scripts/release-check.mjs",
+    "prepare": "npm run build"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.8.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "playwright": "^1.64.0",
     "unpdf": "^1.8.1",

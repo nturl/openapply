@@ -22,9 +22,10 @@ export class DuplicateApplicationError extends Error {
 
 // ---- company names ----
 
-const COMPANY_SUFFIXES = new Set(["inc", "llc", "ltd", "corp", "co", "ai", "labs", "hq", "technologies"]);
+/** "Form3 - External" and "DoorDash USA" are board labels for Form3 and DoorDash. */
+const COMPANY_SUFFIXES = new Set(["inc", "llc", "ltd", "corp", "co", "ai", "labs", "hq", "technologies", "usa", "external"]);
 /** Renames with no "(formerly ...)" in the name to link them. Keys and values are already normalized. */
-const COMPANY_ALIASES: Record<string, string> = { asksoylent: "soylent" };
+const COMPANY_ALIASES: Record<string, string> = { asklio: "lio", economicmodeling: "lightcast" };
 const FORMER = /^(?:formerly|f\/k\/a|fka|previously|aka|a\.k\.a\.?)\s+(.+)$/i;
 
 /** Lowercase with accents folded away: "Café" and "cafe" compare equal. */
@@ -69,7 +70,7 @@ function titleTokens(title: string): Set<string> {
 
 /**
  * Same role if the titles share at least 60% of their words (level words like Senior and filler like "of" ignored).
- * "Forward Deployed Engineer" and "Delivery Strategist" share none: the same job family to a person but not
+ * "Forward Deployed Engineer" and "Deployment Strategist" share none: the same job family to a candidate, but not
  * to a word match, so that pair is a warning, never a block.
  */
 export function titlesSimilar(a: string, b: string): boolean {

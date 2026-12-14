@@ -1,0 +1,38 @@
+name: Shared job index
+
+# Crawls every board once a week and publishes openapply-index.ndjson.gz as the asset of the "index-latest" release,
+# so users can run `openapply sync --from <asset url>` instead of crawling themselves. It only runs in a repository
+# where the Actions variable PUBLISH_INDEX is "true" (set it on the public repo, not the private one).
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: vars.PUBLISH_INDEX == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENAPPLY_HOME: ${{ github.workspace }}/.openapply-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Crawl every board
+        run: node dist/cli.js sync --live
+      - name: Export the open roles
+        run: node dist/cli.js export-index openapply-index.ndjson.gz
+      - name: Publish as the index-latest release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view index-latest >/dev/null 2>&1 || gh release create index-latest --title "Shared job index" --notes "Weekly crawl of public job boards. Load it with: openapply sync --from <this asset's URL>"
+          gh release upload index-latest openapply-index.ndjson.gz --clobber

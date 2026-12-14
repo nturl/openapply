@@ -1,5 +1,5 @@
 import type { NormalizedJob } from "../types.js";
-import { htmlToText, htmlSnippet, truncateWords, LIST_CHARS, detectRemote, salaryFromDescription, salaryProps, toIso, titleCase } from "../text.js";
+import { htmlToText, htmlSnippet, truncateWords, LIST_CHARS, detectRemote, salaryFromHtml, salaryProps, toIso, companyFromSlug } from "../text.js";
 import { expectArray, getJson, mapSafe, NotFoundError, str } from "./http.js";
 
 const HOSTS = ["https://api.lever.co", "https://api.eu.lever.co"];
@@ -28,6 +28,7 @@ export async function fetchBoard(slug: string): Promise<NormalizedJob[]> {
     try { data = await getJson(`${host}/v0/postings/${slug}?mode=json`); break; }
     catch (e) { if (!(e instanceof NotFoundError) || host === HOSTS.at(-1)) throw e; }
   }
+  const company = companyFromSlug(slug, (Array.isArray(data) ? data : []).map((j: any) => str(j?.descriptionPlain)));
   return mapSafe<any, NormalizedJob>(expectArray(data), j => {
     const cats = j.categories ?? {};
     const location = str(cats.location) || (Array.isArray(cats.allLocations) ? cats.allLocations.join("; ") : "");
@@ -35,9 +36,10 @@ export async function fetchBoard(slug: string): Promise<NormalizedJob[]> {
     const sr = j.salaryRange;
     const salary = sr && /year/i.test(str(sr.interval)) && sr.min
       ? { min: sr.min, max: sr.max, currency: str(sr.currency) || undefined }
-      : salaryFromDescription(description);
+      : salaryFromHtml([str(j.descriptionPlain) || str(j.description), ...(Array.isArray(j.lists) ? j.lists : []).map((l: any) => str(l?.content)),
+        str(j.additionalPlain) || str(j.additional)].join("\n"));
     return {
-      id: `lever:${slug}:${j.id}`, ats: "lever", boardSlug: slug, company: titleCase(slug),
+      id: `lever:${slug}:${j.id}`, ats: "lever", boardSlug: slug, company,
       title: str(j.text).trim(), location,
       remote: str(j.workplaceType) === "remote" || detectRemote(location, description),
       description, url: str(j.hostedUrl), applyUrl: str(j.applyUrl) || `${str(j.hostedUrl)}/apply`,

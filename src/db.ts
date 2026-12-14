@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { ensureHome, paths } from "./paths.js";
-import { truncateWords } from "./text.js";
+import { boardCompany, companyFromBase, detectRemote, slugBase, truncateWords } from "./text.js";
 import type {
   Application, ApplicationEvent, ApplicationStatus, Board, Job, JobFilters, NormalizedJob,
 } from "./types.js";
@@ -109,9 +109,69 @@ export function getDb(): DatabaseSync {
     d.exec(SCHEMA);
     migrate(d);
     d.exec(TRIGGERS);
+    if (!d.prepare("SELECT 1 FROM kv WHERE k = 'slug_names_v3'").get()) repairBoardNames(d, true);
   } catch (e) { d.close(); throw e; }
   db = d;
   return d;
+}
+
+/**
+ * Take the write lock up front (BEGIN IMMEDIATE), a few short tries. false when another process (a sync, or another
+ * open running the same repair) keeps it: the caller skips its one-time work, never failing the open.
+ */
+function writeLock(d: DatabaseSync): boolean {
+  d.exec("PRAGMA busy_timeout=1000");
+  try {
+    for (let i = 0; i < 3; i++) {
+      try { d.exec("BEGIN IMMEDIATE"); return true; }
+      catch (e) { if (!/locked|busy/i.test(e instanceof Error ? e.message : String(e))) throw e; }
+    }
+    return false;
+  } finally { d.exec("PRAGMA busy_timeout=5000"); }
+}
+
+/**
+ * One-time work under the write lock, recorded in kv as `flag`. `once`: skip when the flag is already set (read again
+ * under the lock, since another process may have just run it); when the lock stays busy it is skipped too, and the
+ * next open runs it.
+ */
+function oneTime(d: DatabaseSync, flag: string, once: boolean, work: () => void): void {
+  if (!writeLock(d)) return;
+  try {
+    if (!once || !d.prepare("SELECT 1 FROM kv WHERE k = ?").get(flag)) {
+      work();
+      d.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)").run(flag, now());
+    }
+    d.exec("COMMIT");
+  } catch (e) { d.exec("ROLLBACK"); throw e; }
+}
+
+/** The first slug rule (Dec 2026): any trailing digit, "hq", "inc", "jobs" or "careers", glued or not ("resilinc" -> "Resil"). */
+const OLD_SLUG_TAIL = /^(.{3,}?\D)(?:[-_ ]\d|[-_ ]?(?:hq|inc|jobs|careers))$/i;
+
+/**
+ * Board company names stored by older syncs get what a sync writes now (text.ts boardCompany): a curated list name; else
+ * the stored name when it is already better than the slug form ("Ironclad", "AirOps", "Foundation Health"); else the safe
+ * slug rules. A stored name is no better when it is only the slug ("Ironcladhq", "Brillio 2") or a name the first slug
+ * rule cut short where today's rule does not ("Resil", "Energy By", "Agi"). Feeds (one board per source, a company per
+ * posting) are left alone. Runs once per database (kv slug_names_v3; v1 and v2 were earlier versions of this pass),
+ * after the triggers so the search index follows.
+ */
+export function repairBoardNames(d: DatabaseSync = getDb(), once = false): void {
+  oneTime(d, "slug_names_v3", once, () => {
+    const listed = new Map((d.prepare("SELECT ats, slug, company FROM boards WHERE company IS NOT NULL").all() as Row[]).map(r => [`${r.ats}:${r.slug}`, r.company as string]));
+    const boards = d.prepare("SELECT DISTINCT ats, board_slug AS slug, company FROM jobs WHERE ats != 'other' AND ats != board_slug").all() as Row[];
+    const texts = d.prepare("SELECT description FROM jobs WHERE ats = ? AND board_slug = ? LIMIT 50");
+    const upd = d.prepare("UPDATE jobs SET company = ? WHERE ats = ? AND board_slug = ? AND company = ?");
+    for (const b of boards) {
+      const slug = String(b.slug), stored = String(b.company);
+      const desc = (texts.all(b.ats, slug) as Row[]).map(r => r.description as string);
+      const oldBase = slug.replace(OLD_SLUG_TAIL, "$1");
+      const cutShort = oldBase !== slugBase(slug, desc) && stored === companyFromBase(oldBase, desc);
+      const name = boardCompany(slug, listed.get(`${b.ats}:${slug}`), cutShort ? undefined : stored, desc);
+      if (name !== stored) upd.run(name, b.ats, slug, stored);
+    }
+  });
 }
 
 /**
@@ -124,6 +184,9 @@ function migrate(d: DatabaseSync): void {
   if (!cols.some(c => c.name === "desc_full")) d.exec("ALTER TABLE jobs ADD COLUMN desc_full INTEGER NOT NULL DEFAULT 0");
   const appCols = d.prepare("PRAGMA table_info(applications)").all() as Row[];
   if (!appCols.some(c => c.name === "source")) d.exec("ALTER TABLE applications ADD COLUMN source TEXT");
+  const outCols = d.prepare("PRAGMA table_info(outreach)").all() as Row[];
+  if (!outCols.some(c => c.name === "nudge")) d.exec("ALTER TABLE outreach ADD COLUMN nudge TEXT");
+  if (!outCols.some(c => c.name === "nudges_sent")) d.exec("ALTER TABLE outreach ADD COLUMN nudges_sent TEXT");
   const done = d.prepare("SELECT 1 FROM kv WHERE k = 'lean_index_v1'").get();
   if (done) return;
   const long = (d.prepare("SELECT count(*) AS n FROM jobs WHERE length(description) > ?").get(SNIPPET_CHARS) as Row).n as number;
@@ -158,7 +221,7 @@ const now = () => new Date().toISOString();
 
 type Row = Record<string, any>;
 
-function rowToJob(r: Row): Job {
+export function rowToJob(r: Row): Job {
   return {
     id: r.id, ats: r.ats, boardSlug: r.board_slug, company: r.company, title: r.title,
     location: r.location, remote: !!r.remote, description: r.description, descriptionComplete: !!r.desc_full, url: r.url,
@@ -180,11 +243,14 @@ function storedDescription(j: NormalizedJob): { text: string; full: number } {
 /**
  * Insert or refresh postings. Returns how many were new. Long descriptions are stored as snippets
  * (desc_full = 0); a description fetched in full (desc_full = 1) is never replaced by a snippet.
+ * What getJobFull backfilled from that full text survives a re-sync: a stored salary stays when the board sends
+ * none, and remote stays true while the kept full text itself still says remote.
  */
 export function upsertJobs(jobs: NormalizedJob[]): number {
   const d = getDb();
   const t = now();
-  const exists = d.prepare("SELECT 1 FROM jobs WHERE id = ?");
+  const exists = d.prepare("SELECT remote, desc_full FROM jobs WHERE id = ?");
+  const fullText = d.prepare("SELECT description FROM jobs WHERE id = ?");
   const ins = d.prepare(`INSERT INTO jobs (id, ats, board_slug, company, title, location, remote, description, desc_full,
       url, apply_url, department, employment_type, salary_min, salary_max, salary_currency, posted_at,
       first_seen, last_seen, open)
@@ -194,17 +260,23 @@ export function upsertJobs(jobs: NormalizedJob[]): number {
       description=CASE WHEN jobs.desc_full = 1 AND excluded.desc_full = 0 THEN jobs.description ELSE excluded.description END,
       desc_full=CASE WHEN jobs.desc_full = 1 AND excluded.desc_full = 0 THEN 1 ELSE excluded.desc_full END,
       url=excluded.url, apply_url=excluded.apply_url, department=excluded.department,
-      employment_type=excluded.employment_type, salary_min=excluded.salary_min,
-      salary_max=excluded.salary_max, salary_currency=excluded.salary_currency,
+      employment_type=excluded.employment_type,
+      salary_min=CASE WHEN excluded.salary_min IS NULL AND excluded.salary_max IS NULL THEN jobs.salary_min ELSE excluded.salary_min END,
+      salary_max=CASE WHEN excluded.salary_min IS NULL AND excluded.salary_max IS NULL THEN jobs.salary_max ELSE excluded.salary_max END,
+      salary_currency=CASE WHEN excluded.salary_min IS NULL AND excluded.salary_max IS NULL THEN jobs.salary_currency ELSE excluded.salary_currency END,
       posted_at=CASE WHEN jobs.ats = 'workday' AND jobs.posted_at < excluded.posted_at THEN jobs.posted_at
         ELSE COALESCE(excluded.posted_at, jobs.posted_at) END, last_seen=excluded.last_seen, open=1`);
   let fresh = 0;
   d.exec("BEGIN");
   try {
     for (const j of jobs) {
-      if (!exists.get(j.id)) fresh++;
+      const old = exists.get(j.id) as Row | undefined;
+      if (!old) fresh++;
       const desc = storedDescription(j);
-      ins.run(j.id, j.ats, j.boardSlug, j.company, j.title, j.location ?? "", j.remote ? 1 : 0,
+      // the kept full text is the evidence for a backfilled remote; read it only in that one case
+      const remote = j.remote || (!!old?.remote && !!old.desc_full && !desc.full
+        && detectRemote(j.location ?? "", String((fullText.get(j.id) as Row).description ?? "")));
+      ins.run(j.id, j.ats, j.boardSlug, j.company, j.title, j.location ?? "", remote ? 1 : 0,
         desc.text, desc.full, j.url, j.applyUrl || j.url, j.department ?? null, j.employmentType ?? null,
         j.salaryMin ?? null, j.salaryMax ?? null, j.salaryCurrency ?? null, j.postedAt ?? null, t, t);
     }
@@ -226,9 +298,19 @@ export function insertHistoryJob(id: string, company: string, title: string, url
     VALUES (?, 'other', ?, ?, ?, ?, ?, 1, ?, ?, 0)`).run(id, HISTORY_BOARD, company, title, url, url, t, t).changes > 0;
 }
 
-/** Store the complete posting text fetched on demand. */
-export function setFullDescription(id: string, text: string): void {
-  getDb().prepare("UPDATE jobs SET description = ?, desc_full = 1 WHERE id = ?").run(text, id);
+/**
+ * Store the complete posting text fetched on demand. `backfill` fills what the board snippet missed: a salary
+ * only where none is stored, remote only ever from false to true.
+ */
+export function setFullDescription(id: string, text: string,
+  backfill: { salary?: { min?: number; max?: number; currency?: string }; remote?: boolean } = {}): void {
+  const s = backfill.salary;
+  getDb().prepare(`UPDATE jobs SET description = ?, desc_full = 1,
+      salary_min = CASE WHEN salary_min IS NULL AND salary_max IS NULL THEN ? ELSE salary_min END,
+      salary_max = CASE WHEN salary_min IS NULL AND salary_max IS NULL THEN ? ELSE salary_max END,
+      salary_currency = CASE WHEN salary_min IS NULL AND salary_max IS NULL THEN ? ELSE salary_currency END,
+      remote = CASE WHEN ? THEN 1 ELSE remote END
+    WHERE id = ?`).run(text, s?.min ?? null, s?.max ?? null, s?.currency ?? null, backfill.remote ? 1 : 0, id);
 }
 
 /** A posting that 404s on its ATS is gone. */
@@ -289,13 +371,23 @@ export function searchJobs(f: JobFilters = {}): { total: number; jobs: Job[] } {
     from = "jobs JOIN jobs_fts ON jobs_fts.rowid = jobs.rowid";
     where.push("jobs_fts MATCH ?");
     args.push(fts);
-    order = "bm25(jobs_fts, 10.0, 4.0, 2.0, 1.0)";
+    if (f.sort !== "recent") order = "bm25(jobs_fts, 10.0, 4.0, 2.0, 1.0)";
+    if (f.sort !== "recent" && f.rankWeight) {
+      // bm25 is negative, better rows more so: a weight below 1 moves a row toward the end.
+      const w = f.rankWeight;
+      d.function("oa_rank_weight", (title, posted) => w(String(title ?? ""), String(posted ?? "")));
+      order += " * oa_rank_weight(jobs.title, COALESCE(jobs.posted_at, jobs.first_seen))";
+    }
   } else if (f.query?.trim()) {
     return { total: 0, jobs: [] }; // only stopwords / punctuation: matching everything would be wrong
   }
   if (!f.includeClosed) where.push("jobs.open = 1");
   if (f.company) { where.push("lower(jobs.company) LIKE ?"); args.push(`%${f.company.toLowerCase()}%`); }
-  if (f.location) { where.push("lower(jobs.location) LIKE ?"); args.push(`%${f.location.toLowerCase()}%`); }
+  if (f.locationNames?.length) {
+    const names = f.locationNames.map(n => new RegExp(`(^|[^\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu"));
+    d.function("oa_place", loc => (names.some(re => re.test(String(loc ?? ""))) ? 1 : 0));
+    where.push("oa_place(jobs.location)");
+  } else if (f.location) { where.push("lower(jobs.location) LIKE ?"); args.push(`%${f.location.toLowerCase()}%`); }
   if (f.remote !== undefined) { where.push("jobs.remote = ?"); args.push(f.remote ? 1 : 0); }
   if (f.ats) { where.push("jobs.ats = ?"); args.push(f.ats); }
   if (f.postedWithinDays != null && Number.isFinite(f.postedWithinDays)) {

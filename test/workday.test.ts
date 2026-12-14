@@ -173,7 +173,8 @@ test("fetchBoard: a 429 is retried after a pause, requests are spaced by the pol
   mock(twoPages(40));
   await Promise.all([BOARD_SOURCES.workday!(SLUG), BOARD_SOURCES.workday!(SLUG)]); // two boards in one sync share the gate
   const at = calls.map(c => c.at).sort((a, b) => a - b);
-  for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] >= 50, `gap ${at[i] - at[i - 1]}ms`);
+  // 60ms gap; 40 leaves room for the ~15ms clock tick on Windows
+  for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] >= 40, `gap ${at[i] - at[i - 1]}ms`);
 });
 
 test("sync: a Workday board takes the board entry's company name and closes postings that left", async () => {

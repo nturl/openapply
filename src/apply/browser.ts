@@ -51,7 +51,7 @@ function closeRestored(c: BrowserContext): void {
  * control pipe; started through LaunchServices (`open`) it is up in about 2 s. OPENAPPLY_BROWSER_LAUNCH=open does
  * that and attaches over a DevTools port on 127.0.0.1, reusing a fill browser that is already running on it.
  */
-const viaOpen = () => process.env.OPENAPPLY_BROWSER_LAUNCH === "open" && !!process.env.OPENAPPLY_BROWSER_PATH;
+const viaOpen = () => process.platform === "darwin" && process.env.OPENAPPLY_BROWSER_LAUNCH === "open" && !!process.env.OPENAPPLY_BROWSER_PATH;
 const CDP_PORT = Number(process.env.OPENAPPLY_CDP_PORT) || 9333;
 let attached: Browser | null = null;
 /**

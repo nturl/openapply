@@ -6,7 +6,7 @@ import { fillField, makeAdapter } from "./common.js";
 /**
  * Ashby keeps the answers on its server: each change sends ApiSetFormValue for one field path, the reply is the whole
  * form as stored, and the submit is checked against that copy, not the page. Saves that overlap drop each other
- * (seen 2026-10-22: four yes/no clicks in a row, the page showed all four, the submit said one was missing), so
+ * (Zyphra 2026-10-22: four yes/no clicks in a row, the page showed all four, the submit said one was missing), so
  * every field waits for its saves before the next starts, and an answer the reply does not hold is a failed field.
  * An upload asks for a handle (ApiCreateFileUploadHandle), goes to storage, and is filed on the form by
  * ApiSetFormValueToFile after setInputFiles returns; the same file set again on a re-fill uploads nothing.

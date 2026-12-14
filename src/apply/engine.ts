@@ -10,6 +10,7 @@ import { exclusive } from "../lock.js";
 import { assertNotDuplicate } from "../prior.js";
 import { assertOwnResume, pickResume } from "../resume-track.js";
 import { alignPackInner, loadPack, packTodos, seedTodos } from "../tailor.js";
+import { reviewAnswers, withoutDismissed } from "../review.js";
 import { currentFill, saveFill, voidFill } from "../track.js";
 import type { FillResult, FormField, FormInspection, Job, SubmitResult } from "../types.js";
 import { ashby } from "./adapters/ashby.js";
@@ -18,6 +19,8 @@ import { thankYouVisible } from "./adapters/common.js";
 import { generic } from "./adapters/generic.js";
 import { greenhouse } from "./adapters/greenhouse.js";
 import { lever } from "./adapters/lever.js";
+import { linkedin } from "./adapters/linkedin.js";
+import { assertLinkedInPace, isLinkedInJobId } from "./linkedin-pace.js";
 import { closeBrowser, closePage, fullPageShot, openPage, pageFor } from "./browser.js";
 import { detectCaptcha } from "./captcha.js";
 import { adapterFor, isWorkday, refineForPage, type AdapterName } from "./detect.js";
@@ -25,7 +28,16 @@ import { suggest, type MapContext } from "./fieldmap.js";
 
 export { closeBrowser };
 
-const ADAPTERS: Record<AdapterName, Adapter> = { greenhouse, lever, ashby, generic };
+const ADAPTERS: Record<AdapterName, Adapter> = { greenhouse, lever, ashby, linkedin, generic };
+
+/** An adapter whose form is a wizard the engine walks step by step, and whose final Submit only the user clicks (LinkedIn). */
+type StepAdapter = Adapter & {
+  advance(page: Page): Promise<{ kind: "next" } | { kind: "review" } | { kind: "stuck"; errors: string[] }>;
+  userSubmits: true;
+};
+const isStepAdapter = (a: Adapter): a is StepAdapter => typeof (a as StepAdapter).advance === "function" && (a as StepAdapter).userSubmits === true;
+/** Most steps an Easy Apply wizard is walked through before giving up. */
+const MAX_STEPS = 12;
 /** Which adapter drove each open job page (fill and submit must agree). */
 const used = new Map<string, Adapter>();
 
@@ -149,9 +161,13 @@ async function fillInner(jobId: string, answers: Record<string, string>, remembe
   const drafted = Object.fromEntries(Object.entries(loadPack(jobId)?.drafted ?? {}).filter(([q]) => !Object.hasOwn(answers, q)));
   const todos = packTodos({ answers: ctx.answers, coverLetter: ctx.coverLetter, drafted });
   if (todos.length) throw new Error(`Cannot fill ${jobId}: unfinished answers (TODO or blank): ${todos.join(", ")}. Finish them first.`);
+  // The review pass: an answer that does not answer its question, or claims what the user's records do not back.
+  // A problem the user dismissed (pack.dismissedProblems) is theirs to accept.
+  const problems = withoutDismissed(reviewAnswers(ctx.answers, job.company, loadProfile() ?? undefined), loadPack(jobId)?.dismissedProblems);
+  if (problems.length) throw new Error(`Cannot fill ${jobId}: the review found ${problems.length} problem(s): ${problems.map(p => `"${p.question}": ${p.problem}`).join(" ")} Fix them first.`);
+  if (isLinkedInJobId(jobId) || adapterFor(job.applyUrl || job.url) === "linkedin") assertLinkedInPace(jobId);
   voidApproval(jobId);
   const { page, adapter } = await open(job);
-  const fields = withSuggestions(await adapter.discover(page), ctx);
   const files = ctx.files;
   const filled: FillResult["filled"] = [];
   const skipped: FillResult["skipped"] = [];
@@ -160,6 +176,7 @@ async function fillInner(jobId: string, answers: Record<string, string>, remembe
   const blanks: string[] = [], failed: string[] = [], unanswered: string[] = [];
   const skip = (f: FormField, reason: string) => skipped.push({ key: f.key, label: f.label, reason });
 
+  const fillFields = async (fields: FormField[]) => {
   // Files first: Lever parses the resume and may prefill fields we then overwrite.
   const ordered = [...fields.filter(f => f.type === "file"), ...fields.filter(f => f.type !== "file")];
   for (const f of ordered) {
@@ -178,6 +195,34 @@ async function fillInner(jobId: string, answers: Record<string, string>, remembe
       skip(f, `fill failed: ${(e as Error).message.split("\n")[0]}`);
       if (f.required) failed.push(f.label);
     }
+  }
+  };
+
+  const fields: FormField[] = [];
+  let note: string | undefined;
+  if (isStepAdapter(adapter)) {
+    // A wizard: fill a step, go on, until the review page. A step with a blank or failed required field stays put
+    // (LinkedIn would refuse Next anyway): the user answers it and fills again.
+    let review = false;
+    for (let step = 1; step <= MAX_STEPS && !review; step++) {
+      const stepFields = withSuggestions(await adapter.discover(page), ctx);
+      fields.push(...stepFields);
+      const stuckBefore = blanks.length + failed.length;
+      await fillFields(stepFields);
+      if (blanks.length + failed.length > stuckBefore) { note = `Stopped on step ${step}: answer the blank questions, then fill again.`; break; }
+      const r = await adapter.advance(page);
+      if (r.kind === "review") review = true;
+      else if (r.kind === "stuck") {
+        failed.push(...r.errors.map(e => `LinkedIn step ${step}: ${e}`));
+        note = `LinkedIn kept step ${step} open: ${r.errors.join("; ")}.`;
+        break;
+      }
+    }
+    if (review) note = "Filled up to LinkedIn's review page. OpenApply never clicks Submit on LinkedIn: check the open window and click Submit application yourself. OpenApply records it when LinkedIn shows the application was sent.";
+    else if (!note) { failed.push("LinkedIn: review page not reached"); note = `Did not reach the review page after ${MAX_STEPS} steps.`; }
+  } else {
+    fields.push(...withSuggestions(await adapter.discover(page), ctx));
+    await fillFields(fields);
   }
 
   const captcha = await detectCaptcha(page);
@@ -200,7 +245,47 @@ async function fillInner(jobId: string, answers: Record<string, string>, remembe
     const saved = Object.fromEntries(Object.entries(answers).map(([k, v]) => [byKey.get(k) ?? k, v]));
     saveProfile({ savedAnswers: saved });
   }
-  return { jobId, filled, skipped, blanks, failed, screenshot: shot, confirmationCode, captchaDetected: captcha.interactive };
+  if (isStepAdapter(adapter)) watchUserSubmit(jobId, page, adapter, confirmationCode);
+  return { jobId, filled, skipped, blanks, failed, screenshot: shot, confirmationCode, captchaDetected: captcha.interactive,
+    ...(isStepAdapter(adapter) ? { userSubmits: true, note } : {}) };
+}
+
+/** How long a LinkedIn fill waits for the user's own Submit click before it stops watching. */
+const WATCH_MS = 45 * 60_000;
+const watching = new Map<string, NodeJS.Timeout>();
+
+/**
+ * The user clicks Submit on LinkedIn, not OpenApply. Watch the open window for LinkedIn's "application was sent" and
+ * record the submission then, only for this exact fill (same code) still waiting on the user.
+ */
+function watchUserSubmit(jobId: string, page: Page, adapter: StepAdapter, code: string): void {
+  clearInterval(watching.get(jobId));
+  const end = Date.now() + WATCH_MS;
+  const stop = () => { clearInterval(watching.get(jobId)); watching.delete(jobId); };
+  const timer = setInterval(() => {
+    if (Date.now() > end || page.isClosed()) return stop();
+    const app = db.getApplication(jobId);
+    if (!app || app.confirmationCode !== code || !["filled", "approved"].includes(app.status)) return stop();
+    void adapter.confirmSubmitted(page).then(async sent => { if (sent) await exclusive(jobId, async () => {
+      const now = db.getApplication(jobId);
+      if (!now || now.confirmationCode !== code || !["filled", "approved"].includes(now.status)) return;
+      stop();
+      await recordUserSubmit(jobId, page);
+    }); }).catch(() => {});
+  }, 3000);
+  timer.unref?.();
+  watching.set(jobId, timer);
+}
+
+/** LinkedIn showed the application was sent after the user clicked Submit: record it like any submission. */
+async function recordUserSubmit(jobId: string, page: Page): Promise<SubmitResult> {
+  tickets.delete(jobId);
+  used.delete(jobId);
+  const shot = await screenshot(page, jobId, "-submitted");
+  db.setApplication(jobId, { status: "submitted", submittedAt: new Date().toISOString(), confirmationCode: undefined });
+  const detail = "You submitted it on LinkedIn; LinkedIn showed the application was sent.";
+  db.addEvent(jobId, "submitted", JSON.stringify({ summary: detail, screenshot: shot ? basename(shot) : undefined }));
+  return { jobId, outcome: "submitted", detail, screenshot: shot };
 }
 
 type Outcome = { kind: "submitted" | "captcha" | "timeout" } | { kind: "rejected"; why: string };
@@ -247,6 +332,14 @@ async function submitInner(jobId: string, confirmationCode?: string): Promise<Su
   const adapter = used.get(jobId);
   if (!app || !ticket || !page || !adapter || !["filled", "approved"].includes(app.status) || app.confirmationCode !== ticket.code) {
     throw new Error("Submit refused: there is no filled form awaiting approval for this job in this session (browser closed, process restarted, or the form was re-opened). Run fill again, show the user the new preview, and submit with the new code.");
+  }
+  if (isStepAdapter(adapter)) {
+    // OpenApply never clicks this Submit. It only records the user's own click, once the page shows it went in.
+    if (await adapter.confirmSubmitted(page).catch(() => false)) return recordUserSubmit(jobId, page);
+    return {
+      jobId, outcome: "needs_human",
+      detail: "OpenApply does not click Submit on LinkedIn. Review the open window and click Submit application yourself; OpenApply records it when LinkedIn shows the application was sent (or call submit_application again after you clicked).",
+    };
   }
   const codeOk = !!confirmationCode && confirmationCode.trim().toUpperCase() === ticket.code;
   if (!(codeOk || app.status === "approved")) {

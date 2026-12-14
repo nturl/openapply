@@ -1,0 +1,5 @@
+# Keep LF line endings on every platform: tests and the dashboard read source text, and CRLF breaks them on Windows.
+* text=auto eol=lf
+*.png binary
+*.pdf binary
+*.gz binary

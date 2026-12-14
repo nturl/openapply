@@ -118,7 +118,7 @@ document.querySelectorAll(".ashby-application-form-input-yesno").forEach(g => g.
 })));
 document.querySelectorAll("#form input[name][type=text], #form input[type=email], #form input[type=tel], #form textarea").forEach(el =>
   el.addEventListener("blur", () => save(el.name, el.value)));
-// A single-select radio question (ValueSelect) names its inputs <form render id>_<path>.
+// A single-select radio question (ValueSelect) names its inputs <form render id>_<path> (Concourse's work authorization).
 document.querySelectorAll("#form input[type=radio]").forEach(i => /^[\da-f-]{36}_/.test(i.name) && i.addEventListener("change", () =>
   save(i.name.replace(/^[\da-f-]{36}_/, ""), document.querySelector(`label[for="${i.id}"]`).textContent)));
 const loc = document.querySelector("[role=combobox]");
@@ -144,7 +144,7 @@ loc.addEventListener("input", () => {
   }, 250);
 });
 loc.addEventListener("keydown", e => { if (e.key === "Escape") closePop(); });
-// react-datepicker as on a live Ashby form: typed MM/DD/YYYY selects the date; on blur the text is redrawn from
+// react-datepicker as on Zyphra (2026-10-21): typed MM/DD/YYYY selects the date; on blur the text is redrawn from
 // the selection, so text it cannot parse ("1-2 weeks") is cleared.
 const dp = document.querySelector(".ashby-application-form-input-date");
 const parseUS = s => {

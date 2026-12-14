@@ -9,8 +9,9 @@ A free, local, open-source take on "let your agent apply for you". One Node pack
 Design principles
 
 1. **Free.** No paid API, no account, no server. Job data comes from public ATS JSON APIs and free feeds.
-   No LLM calls inside the server: the *client's* model (Claude, GPT) does the writing. The server hands it
-   briefs and stores, checks and renders what it writes.
+   The MCP server makes no LLM calls: the *client's* model (Claude, GPT) does the writing. The server hands it
+   briefs and stores, checks and renders what it writes. The dashboard's optional model features (Draft pack, the
+   Ask panel) use a model the user already has and stay off without one; see "Ask panel" below.
 2. **Never invent.** The tailored resume is checked against the master resume (truth guard): new numbers,
    employers, titles, schools or dates that are not in the master are flagged as warnings.
 3. **Human approval before submit.** `fill` returns a one-time confirmation code and a screenshot. `submit`
@@ -20,8 +21,11 @@ Design principles
    set 'approved' itself. CAPTCHAs are never solved or bypassed: the run stops at `needs_human` and the
    visible browser stays open for the user to finish.
 4. **Local state** in `~/.openapply` (override `OPENAPPLY_HOME`): SQLite DB (node:sqlite, FTS5), profile.json,
-   resume.json, packs/, screenshots/, browser-profile/.
-5. **Zero native deps.** node:sqlite, Playwright Chromium, unpdf. Node >= 22.5. One optional binary: a TeX engine (tectonic, or pdflatex/xelatex/lualatex) for LaTeX cover letters; without it letters render as HTML.
+   resume.json, packs/, screenshots/, browser-profile/. The folder is owner-only (700) on macOS and Linux
+   (`ensureHome`; `OPENAPPLY_KEEP_MODE=1` opts out) and JSON state is written atomically (`writeFileAtomic`: temp
+   file + rename, 600). The DB runs in WAL mode, which SQLite supports only when every reader and writer is on the
+   machine that holds the file: never open it from a VM, container mount or network share.
+5. **Zero native deps.** node:sqlite, Playwright Chromium, unpdf. Node >= 22.13. One optional binary: a TeX engine (tectonic, or pdflatex/xelatex/lualatex) for LaTeX cover letters; without it letters render as HTML.
 
 ## Modules and owners
 
@@ -32,10 +36,12 @@ Shared contracts (do not change signatures without the orchestrator): `src/types
 | Sources | `src/sources/{http,greenhouse,lever,ashby,workable,smartrecruiters,recruitee,workday,remoteok,remotive,arbeitnow,hn,himalayas,jobicy,index}.ts`, `src/sync.ts`, `src/details.ts`, `src/discover.ts`, `src/text.ts` | see below |
 | Board registry | `data/boards.json`, `scripts/seed-boards.ts` | bundled verified slugs |
 | Profile + tailoring | `src/profile.ts`, `src/resume-import.ts`, `src/match.ts`, `src/tailor.ts`, `src/truth.ts`, `src/render/{resume,cover}.ts`, `src/pdf.ts` | see below |
-| Apply engine | `src/apply/{browser,engine,detect,captcha,fieldmap}.ts`, `src/apply/adapters/{greenhouse,lever,ashby,generic}.ts`, `test/fixtures/ats/*.html` | see below |
+| Apply engine | `src/apply/{browser,engine,detect,captcha,fieldmap}.ts`, `src/apply/adapters/{greenhouse,lever,ashby,linkedin,generic}.ts`, `test/fixtures/ats/*.html` | see below |
 | Tracking + HTTP | `src/track.ts`, `src/server/http.ts` | see below |
 | Dashboard | `ui/index.html` (+ `ui/*.js|css`) | static, talks to HTTP API |
-| MCP + CLI | `src/mcp.ts`, `src/cli.ts`, `src/tools.ts` | orchestrator |
+| MCP + CLI | `src/mcp.ts`, `src/cli.ts`, `src/tools.ts`, `src/quiet.ts` | orchestrator |
+| Backup + shared index | `src/backup.ts`, `src/snapshot.ts`, `.github/workflows/index-snapshot.yml` | see "Backup and shared index" |
+| Release | `.publicignore`, `.release-denylist` (private), `scripts/release-check.mjs`, `scripts/public-snapshot.mjs`, `.github/workflows/ci.yml` | see "Release" |
 
 ### Sources
 
@@ -143,6 +149,25 @@ export interface Adapter {
 }
 ```
 
+LinkedIn Easy Apply (`src/apply/adapters/linkedin.ts`, `src/apply/linkedin-pace.ts`, `src/linkedin.ts`):
+
+```ts
+// src/linkedin.ts: LinkedIn is not synced; the agent reads company, title and text off the job page
+export function addLinkedInJob(input: { url: string; company: string; title: string; location?: string; description?: string }): { job: Job; created: boolean; application?: Application; priorApplications: PriorApplication[]; warning?: string };   // id other:linkedin:<LinkedIn id>
+// src/apply/detect.ts
+export function linkedInJobId(url: string): string | undefined;   // /jobs/view/<id> or currentJobId=<id>
+// src/apply/linkedin-pace.ts
+export function assertLinkedInPace(jobId: string, now?: number): void;   // OPENAPPLY_LINKEDIN_DAILY (10 jobs / 24 h), OPENAPPLY_LINKEDIN_GAP_MIN (4 min between different jobs)
+```
+
+The Easy Apply form is a modal wizard in the user's own signed-in LinkedIn session (sign in once in the OpenApply
+browser). The engine walks it step by step (discover, fill, `advance`) and stops at the review page: the adapter is
+`userSubmits`, so OpenApply never clicks Submit there. `submitForm` only records a submission the page confirms
+("Your application was sent"), and a watcher on the open tab records it when the user clicks Submit. Fields LinkedIn
+already holds are kept (source `linkedin`), the Premium "top choice" box and "Follow company" are left alone, and the
+pace is a person's (pauses, typed text; `OPENAPPLY_PACE=0` turns that off for tests). A step with a blank required
+question stops the fill there; the user answers and fills again, which resumes on the open step.
+
 Browser: Playwright `chromium.launchPersistentContext(paths.browserProfile, { headless: OPENAPPLY_HEADLESS === "1" })`.
 Headed by default so the user can watch and take over.
 
@@ -177,9 +202,51 @@ HTTP API (JSON, 127.0.0.1 only, default port 4646). The dashboard is a static pa
 | GET `/files/screenshots/:file` | | serves a screenshot PNG |
 | POST `/api/sync` | | starts a sync in background; `{ started: true }` |
 | GET `/api/sync` | | `{ running, lastReport? }` |
+| GET `/api/ask` | | `AskStatus`: `{ available, provider?, label?, model?, sendsTo?, reason? }`. Never the API key |
+| POST `/api/jobs/:id/ask` | `{ messages: [{ role, content }], question? }` (the chat so far, ending with the user; `question` is the form question in focus) | JSON lines as they are written: `{"text"}` chunks, then `{"done":true}` or `{"error"}`. Saves nothing; closing the request stops the model |
 | GET `/api/scoreboard` | | `strategyScoreboard()` (src/scoreboard.ts): weekly sends and conversations vs strategy.json targets, 48-hour flags, follow-ups, the lead companies, gate, milestones. Read-only: never writes strategy.json (no file = generic built-in defaults plus a warning); only `openapply scoreboard --init-config [file]` creates it. Also MCP `strategy_scoreboard` and CLI `openapply scoreboard [--json]` |
 
 Job ids contain `:` and must be `encodeURIComponent`-ed in paths.
+
+### Ask panel
+
+`src/ask.ts`. A question about the open job, answered by a model the user already has. One seam: a provider takes a
+system prompt, the job's materials as one text block and the chat so far, and yields text as it is written.
+
+```ts
+export function askStatus(deps?): AskStatus;                       // which provider, where a question is sent
+export async function askContext(jobId, focusQuestion?): Promise<string>;
+export async function* ask(jobId, messages, opts?, deps?): AsyncIterable<string>;
+```
+
+| Provider | Runs | Needs |
+|---|---|---|
+| `claude-cli` | the user's `claude` command, headless (`-p`, stream-json), on their Claude login | Claude Code installed (`OPENAPPLY_CLAUDE_BIN` for another path) |
+| `anthropic` | the Claude API through `@anthropic-ai/sdk` (loaded only then), default model `claude-opus-5-5` | `ANTHROPIC_API_KEY` |
+| `openai` | `POST <baseUrl>/chat/completions`, streamed, so any OpenAI-compatible endpoint works (a local server too) | `OPENAI_API_KEY` and a model |
+
+- Choice: `~/.openapply/ask.json` (`{ provider, model, apiKey, baseUrl }`), then `OPENAPPLY_ASK_PROVIDER` /
+  `OPENAPPLY_ASK_MODEL`; with neither, the first that can work: the claude command, an Anthropic key, an OpenAI key.
+  None: the panel says what to set. The key is read on the server and never sent to the page.
+- Context is built by the server, the same for every provider: posting, application status and notes, the pack's
+  answers, cover letter and warnings, the master resume, profile targets, story, voice samples and saved answers, and
+  the company brief. Contact details, EEO answers and the salary ask are left out. The posting is marked as someone
+  else's text, not instructions.
+- Read-only. No provider can write. `claude-cli` also gets seven read tools on the OpenApply MCP server (`ASK_TOOLS`);
+  the CLI's own tools are off (`--tools ""`), user settings and hooks are not loaded (`--setting-sources ""`), and a
+  call to any other OpenApply tool is refused by the CLI. The API providers get no tools.
+- A reply may hold a fenced `answer` block: the dashboard shows it as a draft card. "Put in answer field" (shown when
+  the question was asked from a form question's Ask button) places the text in that field unsaved; it is saved by
+  the user like any other edit, through PUT `/api/jobs/:id/pack`, so the fact and voice checks run on it.
+- Background file: `~/.openapply/about.md` (plain text the user writes: project details, client stories, numbers
+  the resume leaves out) goes into every question as `about_user`, for every provider. No file, no block.
+- Connectors (`claude-cli` only, off by default): `"connectors": ["granola"]` in ask.json lets the run search and
+  read the user's Granola meeting notes through the connector on their own Claude account (`CONNECTORS`, read tools
+  only). Such a run drops `--strict-mcp-config` so account connectors load, and switches on the CLI's tool search
+  because connector tools arrive deferred; the allow-list still refuses every tool not named in it. The connector
+  belongs to the user's Claude login: nothing about it is stored by OpenApply or reachable by anyone else.
+- Conversations live in the page (one per job) and are gone on reload. The server keeps nothing.
+- Asking sends the context to the provider. The panel says which one before the first question.
 
 ### History import/export + duplicate guard
 
@@ -201,11 +268,11 @@ export function assertNotDuplicate(jobId: string, force?: boolean): void;   // t
   never undoes progress made in OpenApply. Import events stay out of the pipeline's `recent` feed.
 - Export reads only dated submitted-or-later records, projects an allowlist of fields, and omits potentially private URLs. History uses the importer schema; tracker JSON preserves a stable opaque external ID and maps supported statuses while retaining the source status. No external calls or application mutations.
 - Companies compare after lowercasing, dropping punctuation and trailing Inc/LLC/Ltd/Corp/Co/AI/Labs/HQ/Technologies, plus "(formerly X)" and a small
-  alias table in `prior.ts`. Whole names must match, so Acme never matches Acmeville. Titles are similar at >= 60% word overlap (Jaccard) after dropping
-  level words (Senior, Staff...) and filler (words in parentheses count, so Frontend and Backend differ); "Forward Deployed Engineer" vs "Delivery Strategist" shares nothing, so it is a warning, not a block.
+  alias table in `prior.ts`. Whole names must match, so Tabs never matches Tabsy. Titles are similar at >= 60% word overlap (Jaccard) after dropping
+  level words (Senior, Staff...) and filler (words in parentheses count, so Frontend and Backend differ); "Forward Deployed Engineer" vs "Deployment Strategist" shares nothing, so it is a warning, not a block.
 - A prior is an application at the same company that has `submitted_at` or is submitted, interview, offer, rejected or ghosted (not needs_human, and not
   withdrawn alone, which also drops a role never sent). A job's own application is never its prior.
-- `priorApplications` + `warning` ("Already applied to Acme · Delivery Strategist on 2026-08-28") ride on get_job, save_job, search_jobs, list_matches,
+- `priorApplications` + `warning` ("Already applied to Tabs · Deployment Strategist on 2026-08-28") ride on get_job, save_job, search_jobs, list_matches,
   GET `/api/jobs`, `/api/jobs/:id`, `/api/matches`, `/api/pipeline` items (pipeline items also carry `source`).
 - Draft (POST `/api/jobs/:id/draft`), fill (POST `/api/jobs/:id/fill`) and `fill_application` refuse a same-company, similar-title prior under a
   different job id (409 / tool error) unless `force: true`. Different title: warning only.
@@ -266,6 +333,32 @@ roughly 2 KB per job (150k jobs ~ 300 MB) and syncs as fast as the network allow
   `descriptionComplete: false`.
 - Migration: opening an older DB adds `desc_full`, truncates long descriptions, rebuilds FTS and VACUUMs once
   (kv key `lean_index_v1`; a 1.4 GB index shrinks to about 300 MB in ~15 s). Rows are kept, only the text shrinks.
+
+## Backup and shared index
+
+- `backup({dir?, keep?})` (`openapply backup`): `VACUUM INTO` gives a consistent copy of the live DB even while the
+  dashboard or a sync writes; every other file in the data folder is copied except `browser-profile/` and temp files.
+  Default root `~/.openapply-backups` (`OPENAPPLY_BACKUP_DIR`), newest 5 kept; a named folder is never pruned and may
+  not sit inside the data folder.
+- `exportSnapshot(file)` / `importSnapshot(fileOrHttpsUrl)` (`openapply export-index`, `openapply sync --from`, or
+  `OPENAPPLY_INDEX_URL` for `sync`, `sync_jobs` and autosync): gzipped NDJSON, a header line
+  `{kind:"openapply-index", version, createdAt, jobs}` then one `NormalizedJob` per open posting. Never includes
+  applications, history placeholders or anything about the user. Import upserts, closes what each listed board
+  dropped (boards the snapshot lacks are left alone) and sets `lastFullSync` to the snapshot's `createdAt`.
+
+## Placeholders the user must answer
+
+`src/todo.ts`: `TODO_MARK` ("TODO (you)") is what OpenApply writes; `TODO_RE` matches any short "TODO (<who>)", so packs
+written by older versions (which put a name there) still block fill. A generated seed is
+"<marker>: answer this form question" (`isSeed` in `src/tailor.ts` accepts any bracketed name). Draft prompts
+(`src/draft-prompt.ts`) name the user from `profile.preferredName` / `firstName`, else "the user".
+
+## Release
+
+The private repo is the working copy. `.publicignore` lists what never ships (STATE.md, strategy/);
+`scripts/release-check.mjs` fails when a shipped file matches a pattern in the private `.release-denylist` (CI runs
+it); `scripts/public-snapshot.mjs <public-checkout>` copies the public set there and runs the check, without
+committing or pushing.
 
 ## Testing
 

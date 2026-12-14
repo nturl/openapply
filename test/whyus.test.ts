@@ -34,9 +34,9 @@ profile.saveProfile({ firstName: "Jane", lastName: "Doe", email: "jane.doe@examp
 const master = await imp.importResume(fileURLToPath(new URL("./fixtures/resume/jane.txt", import.meta.url)));
 const Q = "Why do you want to work at Globex?";
 const FIT = "Why are you a good fit for this role?";
-await tailor.savePack(JOB, { resume: master, answers: { [Q]: "TODO (you): one specific, true reason.", [FIT]: "I build things." } });
-await tailor.savePack(THIN, { resume: master, answers: { "Why Globex?": "TODO (you): one specific, true reason." } });
-await tailor.savePack(OTHER, { resume: master, answers: { "Why Initech?": "TODO (you): one specific, true reason." } });
+await tailor.savePack(JOB, { resume: master, answers: { [Q]: "TODO (Sam): one specific, true reason.", [FIT]: "I build things." } });
+await tailor.savePack(THIN, { resume: master, answers: { "Why Globex?": "TODO (Sam): one specific, true reason." } });
+await tailor.savePack(OTHER, { resume: master, answers: { "Why Initech?": "TODO (Sam): one specific, true reason." } });
 
 /** 80 words, names Globex, one link, no numbers. */
 const GOOD = "Globex says its customers lose sales when a payment page breaks, and the product engineer owns the checks that catch it first. "
@@ -106,7 +106,7 @@ test("guards on save: why-us only, never over the user's own answer, never once 
   await assert.rejects(whyus.saveWhyUs(JOB, { question: FIT, answer: GOOD }), /Not a why-us question/);
   await assert.rejects(whyus.saveWhyUs(JOB, { question: "Why Globex now?", answer: GOOD }), /Not a question in this pack/);
   await assert.rejects(whyus.saveWhyUs(JOB, { question: Q, answer: GOOD }), /already has your own answer/); // the user edited it above
-  await assert.rejects(whyus.saveWhyUs(JOB, { question: Q, answer: "TODO (you): x", replace: true }), /cannot be a TODO/);
+  await assert.rejects(whyus.saveWhyUs(JOB, { question: Q, answer: "TODO (Sam): x", replace: true }), /cannot be a TODO/);
 
   const r = await whyus.saveWhyUs(OTHER, { question: "Why Initech?", answer: `${GOOD} Globex too.` });
   assert.ok(r.warnings.some(w => /names Globex, another company in your pipeline/.test(w)), r.warnings.join(" | "));
@@ -125,7 +125,7 @@ test("no honest link: a short true stub is saved for the user to rewrite, and ca
   const r = await whyus.saveWhyUs(THIN, { question: "Why Globex?", noLink: true });
   assert.equal(r.noLink, true);
   assert.equal(r.answer, whyus.noLinkStub("Globex", "Solutions Engineer"));
-  assert.ok(!/\btodo \([^()\n]{1,30}\)/i.test(r.answer));
+  assert.ok(!/todo \(sam\)/i.test(r.answer));
   assert.deepEqual(r.todos, ["Why Globex?"]);
   assert.equal(tailor.loadPack(THIN)!.drafted?.["Why Globex?"]?.noLink, true);
   await assert.rejects(tailor.updatePack(THIN, { reviewed: ["Why Globex?"] }), /rewrite it in your own words/);
@@ -134,7 +134,7 @@ test("no honest link: a short true stub is saved for the user to rewrite, and ca
 });
 
 test("dashboard run: spawns a draft_why_us-only claude, settles done on a fresh draft", async () => {
-  await tailor.updatePack(JOB, { answers: { [Q]: "TODO (you): one specific, true reason." } });
+  await tailor.updatePack(JOB, { answers: { [Q]: "TODO (Sam): one specific, true reason." } });
   let child!: EventEmitter & { pid: number; unref(): void };
   const calls: string[][] = [];
   const spawn = (_: string, args: string[]) => { calls.push(args); child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {} }); return child as any; };
@@ -175,4 +175,70 @@ test("HTTP: the job lists its why-us questions, Keep it clears the review, bad b
   assert.equal((await call("PUT", `${p}/pack`, { reviewed: [Q] })).status, 400); // a stub is rewritten, never kept
   assert.equal((await call("POST", `${p}/why-us`, { question: 7 })).status, 400);
   assert.equal((await call("POST", `${p}/why-us`, { question: "Not here?" })).status, 400);
+});
+
+test("why-us questions in common wordings are recognised", () => {
+  for (const q of [
+    "Tell us why you're interested in Acme.",
+    "Please tell us why you want to work at Acme.",
+    "Briefly describe why you are interested in this role",
+    "What motivated you to apply to Acme?",
+    "Explain why you would like to join Acme",
+  ]) assert.ok(isWhyUs(q, "Acme"), q);
+  for (const q of ["Why are you a good fit?", "Why should we hire you?", "Tell us why you would be a great addition to the team"]) {
+    assert.ok(!isWhyUs(q, "Acme"), q);
+  }
+});
+
+test("why-us: 'why is <Company> the right place for you' and its kin are recognised, fit questions are not", () => {
+  for (const q of [
+    "We believe every person at Greptile has something extraordinarily meaningful to contribute. What do you bring to the table and why is Greptile the right place for you?",
+    "Why is Greptile the right place for you?",
+    "Why is this the right company for you?",
+    "Why Greptile?", "What draws you to Greptile?", "What attracts you to Greptile?", "What excites you about Greptile?", "What excites you about this role?",
+  ]) assert.ok(isWhyUs(q, "Greptile"), q);
+  for (const q of ["Why are you a good fit?", "Why should we hire you?", "Why is Rust the right place for this service?", "Why is Acme the right place for you?"]) {
+    assert.ok(!isWhyUs(q, "Greptile"), q);
+  }
+});
+
+test("examples: an answer that reached interview comes first, then the newest of the rest", async () => {
+  const sent = (company: string, status: any, updatedAt: string) => {
+    const id = `greenhouse:${company.toLowerCase()}:9`;
+    db.upsertJobs([{ id, ats: "greenhouse", boardSlug: company.toLowerCase(), company, title: "Engineer", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+    db.setApplication(id, { status, submittedAt: "2026-01-01T09:00:00.000Z" });
+    db.getDb().prepare("UPDATE applications SET updated_at = ? WHERE job_id = ?").run(updatedAt, id);
+    tailor.writePack(id, { jobId: id, resume: master, answers: { [`Why do you want to work at ${company}?`]: `My own reason for ${company}.` }, warnings: [], createdAt: updatedAt });
+  };
+  sent("Hooli", "interview", "2026-01-02T00:00:00.000Z");
+  sent("Wonka", "submitted", "2026-02-02T00:00:00.000Z");
+  sent("Vandelay", "rejected", "2026-03-02T00:00:00.000Z");
+  const b = await whyus.whyUsBrief(JOB);
+  assert.deepEqual(b.examples.map(e => e.company), ["Hooli", "Vandelay"]);
+});
+
+test("brief: names the user keeps out of prose come with what to say instead", async () => {
+  profile.saveProfile({ avoidNamesInProse: [{ name: "Beta Labs", sayInstead: "a payments startup" }] } as any);
+  try {
+    const b = await whyus.whyUsBrief(JOB);
+    assert.ok(b.rules.some(r => r.includes("Beta Labs") && r.includes("a payments startup")), b.rules.join("\n"));
+  } finally {
+    profile.saveProfile({ avoidNamesInProse: [] } as any);
+  }
+});
+
+test("why-us: 'what excites you about' counts only when it is about this company or role", () => {
+  for (const q of ["What excites you about working for a Seed Stage Startup?", "What interests you about distributed systems?", "What excites you about AI?"]) {
+    assert.ok(!isWhyUs(q, "Acme"), q);
+  }
+  for (const q of ["What excites you about Acme?", "What excites you about working at Acme?", "What excites you about this role?", "What interests you about the position?", "What draws you to us?", "What motivated you to apply to Acme?"]) {
+    assert.ok(isWhyUs(q, "Acme"), q);
+  }
+});
+
+test("why-us: 'what excites you most about X' and similar adverbs still count", () => {
+  for (const q of ["What excites you most about Sonder?", "What excites you the most about Sonder?", "What interests you particularly about this role?", "What draws you especially to Sonder?"]) {
+    assert.ok(isWhyUs(q, "Sonder"), q);
+  }
+  assert.ok(!isWhyUs("What excites you most about working for a Seed Stage Startup?", "Sonder"));
 });

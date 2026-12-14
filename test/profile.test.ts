@@ -117,12 +117,32 @@ test("saveProfile turns plain-string target lists into arrays", () => {
 });
 
 test("saveProfile validates education and keeps it as typed entries", () => {
-  const p = profile.saveProfile({ education: [{ school: " Riverside University ", degree: "Bachelor's Degree", discipline: "Information Science", endYear: "2023" as unknown as number }] });
-  assert.deepEqual(p.education, [{ school: "Riverside University", degree: "Bachelor's Degree", discipline: "Information Science", endYear: 2023 }]);
+  const p = profile.saveProfile({ education: [{ school: " Columbia University ", degree: "Bachelor's Degree", discipline: "Information Science", endYear: "2023" as unknown as number }] });
+  assert.deepEqual(p.education, [{ school: "Columbia University", degree: "Bachelor's Degree", discipline: "Information Science", endYear: 2023 }]);
   assert.deepEqual(profile.loadProfile()!.education, p.education);
   assert.equal(profile.saveProfile({ phone: "2" }).education?.length, 1, "other patches leave education alone");
   assert.throws(() => profile.saveProfile({ education: [{ school: "" }] }), /education\[0\] needs a school/);
   assert.throws(() => profile.saveProfile({ education: [{ school: "X", endYear: 23 }] }), /endYear must be a four-digit year/);
-  assert.throws(() => profile.saveProfile({ education: "Riverside" as never }), /education must be a list/);
-  assert.equal(profile.loadProfile()!.education?.[0].school, "Riverside University", "a rejected patch changes nothing");
+  assert.throws(() => profile.saveProfile({ education: "Columbia" as never }), /education must be a list/);
+  assert.equal(profile.loadProfile()!.education?.[0].school, "Columbia University", "a rejected patch changes nothing");
+});
+
+test("saveProfile merges address: saving only the zip keeps the street", () => {
+  profile.saveProfile({ address: { street: "1 Main St", city: "Springfield" } } as any);
+  const p: any = profile.saveProfile({ address: { zip: "00000" } } as any);
+  assert.deepEqual(p.address, { street: "1 Main St", city: "Springfield", zip: "00000" });
+});
+
+test("saveProfile removes a saved answer set to null and keeps the others", () => {
+  profile.saveProfile({ savedAnswers: { "Keep me": "1", "Drop me": "2" } });
+  profile.saveProfile({ savedAnswers: { "Drop me": null } } as any);
+  const a = profile.loadProfile()!.savedAnswers!;
+  assert.equal(a["Keep me"], "1");
+  assert.ok(!("Drop me" in a));
+});
+
+test("parseResumeText: 'Company | Title | Dates' leaves no stray pipe in the title", () => {
+  const r = imp.parseResumeText("Jane Doe\njane@x.com\n\nExperience\nAcme Corp | Senior Product Manager | Jan 2020 - Present\n- Shipped things\n");
+  assert.equal(r.experience[0].company, "Acme Corp");
+  assert.equal(r.experience[0].title, "Senior Product Manager");
 });

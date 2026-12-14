@@ -52,3 +52,53 @@ test("searchJobs clamps limits and treats stopword-only queries as no match", ()
   assert.equal(db.searchJobs({ postedWithinDays: 1e12 }).total, all);
   assert.equal(db.searchJobs({ postedWithinDays: -10 }).total, all); // clamps to 1 day; freshly seen jobs stay
 });
+
+// ---- the one-time name repair, with two real processes on one database ----
+const { spawn } = await import("node:child_process");
+const dbSrc = new URL("../src/db.ts", import.meta.url).href;
+/** Run a script in a child node (tsx loaded) with OPENAPPLY_HOME = home; resolves on the first stdout line that is `until`, else on exit. */
+function child(home: string, code: string, until?: string): { line: Promise<string>; exit: Promise<string> } {
+  const p = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], { env: { ...process.env, OPENAPPLY_HOME: home }, cwd: process.cwd() });
+  let out = "";
+  let seen: (s: string) => void;
+  const line = new Promise<string>(r => { seen = r; });
+  p.stdout.on("data", d => { out += d; if (until && out.includes(until)) seen(out); });
+  p.stderr.on("data", d => { out += d; });
+  const exit = new Promise<string>(r => p.on("exit", () => { seen(out); r(out); }));
+  return { line, exit };
+}
+const MITEK = "lever:ironcladhq:r1";
+/** A database whose name repair has not run yet, holding one row in the old slug form. */
+async function unrepaired(): Promise<string> {
+  const home = mkdtempSync(join(tmpdir(), "oa-db-repair-"));
+  await child(home, `const db = await import(${JSON.stringify(dbSrc)});
+    db.upsertJobs([{ id: ${JSON.stringify(MITEK)}, ats: "lever", boardSlug: "ironcladhq", company: "Ironcladhq", title: "Engineer", location: "NYC", remote: false, description: "d", url: "https://x", applyUrl: "https://x" }]);
+    db.getDb().exec("DELETE FROM kv WHERE k LIKE 'slug_names%'"); db.closeDb();`).exit;
+  return home;
+}
+/** Another process holding the write lock for `ms`, then (setFlag) recording the repair as done before it commits. */
+const holder = (home: string, ms: number, setFlag: boolean) => child(home, `import { DatabaseSync } from "node:sqlite";
+  const d = new DatabaseSync(${JSON.stringify(join(home, "openapply.db"))}); d.exec("BEGIN IMMEDIATE"); console.log("locked");
+  setTimeout(() => { ${setFlag ? `d.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('slug_names_v3', 'x')");` : ""} d.exec("COMMIT"); }, ${ms});`, "locked");
+const open = (home: string) => child(home, `const db = await import(${JSON.stringify(dbSrc)});
+  try { db.getDb(); console.log(JSON.stringify({ ok: true, name: db.getJob(${JSON.stringify(MITEK)})?.company, done: db.kvGet("slug_names_v3") !== undefined })); }
+  catch (e) { console.log(JSON.stringify({ ok: false, error: e.message })); }`).exit.then(s => JSON.parse(s.trim().split("\n").pop()!));
+
+test("opening the database while another process holds the write lock never fails: the name repair waits for a later open", async () => {
+  const home = await unrepaired();
+  const h = holder(home, 6000, false);
+  await h.line;
+  const r = await open(home);
+  await h.exit;
+  assert.deepEqual(r, { ok: true, name: "Ironcladhq", done: false }, "skipped for this process, not an error");
+  assert.deepEqual(await open(home), { ok: true, name: "Ironclad", done: true }, "the next open repairs");
+});
+
+test("opening the database while another process finishes the name repair does not run it again", async () => {
+  const home = await unrepaired();
+  const h = holder(home, 1500, true);
+  await h.line;
+  const r = await open(home);
+  await h.exit;
+  assert.deepEqual(r, { ok: true, name: "Ironcladhq", done: true }, "the done flag is read again once the lock is ours");
+});

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { ensureHome, paths } from "./paths.js";
+import { existsSync, readFileSync } from "node:fs";
+import { ensureHome, paths, writeFileAtomic } from "./paths.js";
 import type { Education, Profile, Resume, ResumeTrack } from "./types.js";
 
 function readJson<T>(file: string): T | undefined {
@@ -9,14 +9,14 @@ function readJson<T>(file: string): T | undefined {
 
 function writeJson(file: string, v: unknown): void {
   ensureHome();
-  writeFileSync(file, JSON.stringify(v, null, 2) + "\n");
+  writeFileAtomic(file, JSON.stringify(v, null, 2) + "\n");
 }
 
 export function loadProfile(): Profile | undefined {
   return readJson<Profile>(paths.profile);
 }
 
-const TARGET_LISTS = ["titles", "keywords", "locations", "excludeCompanies", "excludeKeywords", "seniority"] as const;
+const TARGET_LISTS = ["titles", "keywords", "locations", "excludeCompanies", "allowCompanies", "excludeKeywords", "seniority"] as const;
 
 /** A plain string where a list is expected becomes a one-element (comma-split) array. */
 function normalizeTargets(t: Record<string, any>): Record<string, any> {
@@ -30,7 +30,7 @@ function normalizeTargets(t: Record<string, any>): Record<string, any> {
 }
 
 /**
- * Shallow merge, except targets / eeo / savedAnswers which merge one level deeper. Arrays are replaced; education is
+ * Shallow merge, except targets / eeo / savedAnswers / address which merge one level deeper (a savedAnswers key set to null is removed). Arrays are replaced; education is
  * validated first. resumes is replaced as a whole map; defaultResume must name one of its tracks.
  */
 export function saveProfile(patch: Partial<Profile>): Profile {
@@ -40,8 +40,10 @@ export function saveProfile(patch: Partial<Profile>): Profile {
     if (v === undefined) continue;
     if (k === "education") { next[k] = normalizeEducation(v); continue; }
     if (k === "resumes") { next[k] = normalizeResumes(v); continue; }
-    const merge = k === "targets" || k === "eeo" || k === "savedAnswers";
+    const merge = k === "targets" || k === "eeo" || k === "savedAnswers" || k === "address";
     next[k] = merge && v && typeof v === "object" ? { ...(next[k] ?? {}), ...(k === "targets" ? normalizeTargets(v) : v) } : v;
+    // A saved answer set to null is removed (the merge alone could never drop one).
+    if (k === "savedAnswers" && next[k]) next[k] = Object.fromEntries(Object.entries(next[k]).filter(([, x]) => x !== null));
   }
   if (next.defaultResume != null && !next.resumes?.[next.defaultResume]) {
     throw new Error(`defaultResume "${next.defaultResume}" must name a track in resumes (${Object.keys(next.resumes ?? {}).join(", ") || "none set"})`);

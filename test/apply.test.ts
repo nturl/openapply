@@ -72,6 +72,15 @@ before(async () => {
       return res.end(/[?&]error=1/.test(req.url ?? "") ? readFileSync(join(FIX, "lever-verify-error.html"))
         : readFileSync(join(FIX, "lever.html"), "utf8").replace('"/lever/thanks"', '"/lever-verify/apply?error=1"'));
     }
+    // The scrubbed live Greenhouse form, with something lying over the State dropdown so a click never lands on it
+    // (what the live form did: the State click timed out at inspect and at fill).
+    if (path === "/greenhouse-acme/apply") {
+      return res.end(readFileSync(join(FIX, "greenhouse-apply-acme.html"), "utf8").replace("</body>", `<script>
+        const control = document.getElementById("question_19201013004").closest(".select__control");
+        control.style.position = "relative";
+        control.insertAdjacentHTML("beforeend", '<div class="cover" style="position:absolute;inset:0;z-index:9"></div>');
+      </script></body>`));
+    }
     if (path.startsWith("/recaptcha/")) return res.end('<div style="border:1px solid #ccc;height:74px">[ ] I am not a robot</div>');
     res.end("<!doctype html><title>blank</title>");
   });
@@ -82,7 +91,7 @@ before(async () => {
     firstName: "Test", lastName: "Person", email: "test@example.com", phone: "+1 555 010 0000",
     location: "Brooklyn, NY", linkedin: "https://linkedin.com/in/test-person", github: "https://github.com/test-person",
     website: "https://test.example.com", workAuthorizedUS: true, needsSponsorship: false,
-    education: [{ school: "Riverside University", degree: "Bachelor's Degree", discipline: "Information Systems", endYear: 2023 }],
+    education: [{ school: "Columbia University", degree: "Bachelor's Degree", discipline: "Information Systems", endYear: 2023 }],
   }));
   writeFileSync(paths.resume, JSON.stringify({
     name: "Test Person", contact: { email: "test@example.com" }, education: [],
@@ -150,7 +159,7 @@ test("fillForm refuses TODO or blank answers (pack or caller) before the form is
     jobId: id, resume: { name: "Test Person", contact: {}, experience: [], education: [] }, answers, warnings: [], createdAt: new Date().toISOString(),
   }));
   db.setApplication(id, { status: "drafted" });
-  pack({ "Why Acme?": "TODO (you): your real reason", "Start date?": "Two weeks" });
+  pack({ "Why Acme?": "TODO (Sam): your real reason", "Start date?": "Two weeks" });
   await assert.rejects(engine.fillForm(id), /Cannot fill .*unfinished.*: Why Acme\?/);
   pack({ "Why Acme?": "I build agents that ship.", "Start date?": "Two weeks" });
   await assert.rejects(engine.fillForm(id, { "Start date?": "  " }), /unfinished.*: Start date\?/); // a blank override is unfinished too
@@ -163,12 +172,12 @@ test("fillForm refuses OpenApply's rendered resume when the user has their own P
   db.upsertJobs([{ ...job("greenhouse", "/greenhouse/apply"), id, title: `Role ${id.split(":")[2]}` }]);
   const dir = packDir(id);
   writeFileSync(join(dir, "resume.pdf"), PDF);
-  const own = join(dir, "Noel_Turlington_Product.pdf");
+  const own = join(dir, "Jane_Doe_Product.pdf");
   writeFileSync(own, PDF);
   // A TODO keeps the allowed case from opening the form: getting past the resume check to the TODO check is the proof.
   const pack = (resumePdf: string) => writeFileSync(join(dir, "pack.json"), JSON.stringify({
     jobId: id, resume: { name: "Test Person", contact: {}, experience: [], education: [] },
-    answers: { "Why Acme?": "TODO (you): your real reason" }, resumePdf, warnings: [], createdAt: new Date().toISOString(),
+    answers: { "Why Acme?": "TODO (Sam): your real reason" }, resumePdf, warnings: [], createdAt: new Date().toISOString(),
   }));
   db.setApplication(id, { status: "drafted" });
   const saved = readFileSync(paths.profile, "utf8");
@@ -205,7 +214,7 @@ test("greenhouse fixture: inspect, fill, refuse without code, submit with code",
   assert.equal(byLabel(ins.fields, "School")?.options, undefined);
   assert.ok(byLabel(ins.fields, "Discipline")?.options?.includes("Information Systems"));
   assert.deepEqual(["School", "Degree", "Discipline", "Start date year", "End date year"].map(l => byLabel(ins.fields, l)?.suggested),
-    ["Riverside University", "Bachelor's Degree", "Information Systems", undefined, "2023"]);
+    ["Columbia University", "Bachelor's Degree", "Information Systems", undefined, "2023"]);
   assert.deepEqual(ins.missing, ["Have you ever interviewed at Acme before?"]);
 
   const res = await engine.fillForm(id, { "Have you ever interviewed at Acme before?": "No" });
@@ -224,7 +233,7 @@ test("greenhouse fixture: inspect, fill, refuse without code, submit with code",
     first: "Test", last: "Person", email: "test@example.com", phone: "+1 555 010 0000",
     country: "United States +1", loc: "Brooklyn, New York, United States", auth: "Yes", sponsor: "No",
     hear: "Company Website", before: "No", gender: "Decline To Self Identify", vet: "I don't wish to answer",
-    dis: "I do not want to answer", school: "Riverside University", degree: "Bachelor's Degree", disc: "Information Systems",
+    dis: "I do not want to answer", school: "Columbia University", degree: "Bachelor's Degree", disc: "Information Systems",
     start: "", end: "2023", why: "I build agents that ship.", linkedin: "https://linkedin.com/in/test-person",
     files: ["resume.pdf", "cover-letter.pdf"],
   });
@@ -256,8 +265,8 @@ test("greenhouse School search: a school the results do not list exactly is left
     resumePdf: join(dir, "resume.pdf"), warnings: [], createdAt: new Date().toISOString(),
   }));
   const original = readFileSync(paths.profile, "utf8");
-  // "Riverside" is a prefix of both Riverside College and Riverside University in the search results
-  writeFileSync(paths.profile, JSON.stringify({ ...JSON.parse(original), education: [{ school: "Riverside", degree: "Bachelor's Degree" }] }));
+  // "Columbia" is a prefix of both Columbia College and Columbia University in the search results
+  writeFileSync(paths.profile, JSON.stringify({ ...JSON.parse(original), education: [{ school: "Columbia", degree: "Bachelor's Degree" }] }));
   try {
     const res = await engine.fillForm(id);
     assert.deepEqual(res.failed, ["School"]);
@@ -615,7 +624,7 @@ test("inspect without a pack suggests the role's resume track, not profile.resum
   const id = "greenhouse:acme:defi-nopack";
   db.upsertJobs([{ ...job("greenhouse", "/greenhouse/apply"), id, title: "Protocol Engineer, DeFi" }]);
   const dir = mkdtempSync(join(tmpdir(), "oa-tracks-"));
-  const [basePdf, product, crypto] = ["Noel_Turlington.pdf", "Noel_Turlington_Product.pdf", "Noel_Turlington_Crypto.pdf"].map(f => join(dir, f));
+  const [basePdf, product, crypto] = ["Jane_Doe.pdf", "Jane_Doe_Product.pdf", "Jane_Doe_Crypto.pdf"].map(f => join(dir, f));
   for (const f of [basePdf, product, crypto]) writeFileSync(f, PDF);
   const saved = readFileSync(paths.profile, "utf8");
   try {
@@ -692,4 +701,66 @@ test("update_application to submitted on a Lever job without /thanks proof keeps
   assert.doesNotMatch(b.notes ?? "", /without Lever's confirmation/);
   const c = track.updateStatus("greenhouse:acme:fixture", "submitted");
   assert.doesNotMatch(c.notes ?? "", /Lever/, "only Lever jobs");
+});
+
+// Sam Rivera, a fictional applicant for the scrubbed live form (greenhouse-apply-acme.html).
+const SAM = {
+  firstName: "Samuel", lastName: "Rivera", preferredName: "Sam", email: "sam.rivera@example.com", phone: "+1 555 010 0199",
+  location: "Springfield, NY", address: { street: "1 Example Ave", city: "Springfield", state: "NY", zip: "10001" },
+  workAuthorizedUS: true, needsSponsorship: false, nonCompete: false, relativesAtEmployers: false,
+  education: [{ school: "Example State University", degree: "Bachelor's Degree", discipline: "Computer Science", startYear: 2012, endYear: 2016 }],
+};
+const SAM_RESUME = {
+  name: "Sam Rivera", contact: { email: "sam.rivera@example.com" },
+  education: [{ school: "Example State University", start: "2012", end: "2016" }],
+  experience: [
+    { company: "Globex", title: "Solutions Engineer", start: "Mar 2019", end: "Jan 2022", bullets: [] },
+    { company: "Initech", title: "Forward Deployed Engineer", start: "Feb 2022", end: "Present", bullets: [] },
+  ],
+};
+
+/** Inspect and fill the scrubbed live form as Sam; profile and master resume are put back afterwards. */
+async function fillAcmeAsSam(id: string) {
+  process.env.OPENAPPLY_ADAPTER = "greenhouse";
+  db.upsertJobs([{ ...job("greenhouse", "/greenhouse-acme/apply"), id, title: `Role ${id.split(":")[2]}` }]);
+  const dir = packDir(id);
+  writeFileSync(join(dir, "resume.pdf"), PDF);
+  writeFileSync(join(dir, "pack.json"), JSON.stringify({
+    jobId: id, resume: SAM_RESUME, answers: {}, resumePdf: join(dir, "resume.pdf"), warnings: [], createdAt: new Date().toISOString(),
+  }));
+  const profile = readFileSync(paths.profile, "utf8"), resume = readFileSync(paths.resume, "utf8");
+  writeFileSync(paths.profile, JSON.stringify(SAM));
+  writeFileSync(paths.resume, JSON.stringify(SAM_RESUME));
+  try {
+    return await engine.fillForm(id);
+  } finally {
+    writeFileSync(paths.profile, profile);
+    writeFileSync(paths.resume, resume);
+  }
+}
+
+test("greenhouse live form: the State dropdown is filled though a click cannot land on it, NY picking New York", async () => {
+  const id = "greenhouse:acme:state";
+  const res = await fillAcmeAsSam(id);
+  const state = "What state do you currently live in?";
+  assert.ok(!res.failed.includes(state), res.skipped.find(x => x.label === state)?.reason);
+  assert.equal(await dom(id, `document.getElementById("question_19201013004").closest(".select-shell").dataset.value ?? ""`), "New York");
+  assert.equal(await dom(id, `document.getElementById("question_19201012004").value`), "Springfield");
+});
+
+test("greenhouse live form: the Employment block takes the newest job, Education keeps the school's years", async () => {
+  const id = "greenhouse:acme:employment";
+  const res = await fillAcmeAsSam(id);
+  const v = await dom(id, `(() => {
+    const val = id => document.getElementById(id).value;
+    const sv = id => document.getElementById(id).closest(".select-shell").dataset.value ?? "";
+    return { company: val("company-name-0"), title: val("title-0"), startMonth: sv("start-date-month-0"), startYear: val("start-date-year-0"),
+      endMonth: sv("end-date-month-0"), endYear: val("end-date-year-0"), current: document.getElementById("current-role-0_1").checked,
+      eduStart: val("start-year--0"), eduEnd: val("end-year--0"), preferred: val("preferred_name"), first: val("first_name") };
+  })()`);
+  assert.deepEqual(v, {
+    company: "Initech", title: "Forward Deployed Engineer", startMonth: "February", startYear: "2022",
+    endMonth: "", endYear: "", current: true, eduStart: "2012", eduEnd: "2016", preferred: "Sam", first: "Samuel",
+  });
+  assert.ok(!res.filled.some(f => /^End date (month|year)$/.test(f.label) && f.value !== "2016"), "no end date from the open job or a school");
 });

@@ -109,6 +109,10 @@ test("save / status / approve flow and pipeline", async () => {
   assert.match(bad.body.error, /JSON/);
   assert.equal((await post(`/api/jobs/${enc("nope:x:1")}/save`)).status, 404);
   assert.equal((await post(`/api/jobs/${enc(ID)}/status`, { status: "approved" })).status, 400); // no back door
+  const noPack = await post(`/api/jobs/${enc(ID)}/status`, { status: "filled", note: "ok" });
+  assert.equal(noPack.status, 400); // a form filled outside OpenApply still needs its pack first
+  assert.match(noPack.body.error, /No pack for/);
+  writeFileSync(join(packDir(ID), "pack.json"), JSON.stringify({ jobId: ID, answers: {}, warnings: [], createdAt: new Date().toISOString() }));
   assert.equal((await post(`/api/jobs/${enc(ID)}/status`, { status: "filled", note: "ok" })).body.status, "filled");
   db.setApplication(ID, { confirmationCode: "QWE234" }); // what a real fill stores
   assert.equal((await post(`/api/jobs/${enc(ID)}/approve`, { code: "STALE1" })).status, 400);
@@ -169,7 +173,7 @@ test("module-backed routes use the module when present", async () => {
         profileStatus: () => ({ hasProfile: true, hasResume: false, missing: ["resume"] }),
         saveProfile: (p: any) => ({ firstName: "A", ...p }),
       };
-      if (name.endsWith("tailor.js")) return { loadPack: (id: string) => ({ jobId: id }) };
+      if (name.endsWith("tailor.js")) return { loadPack: (id: string) => ({ jobId: id }), reviewPack: (id: string) => ({ jobId: id }) };
       if (name.endsWith("sync.js")) return { sync: async () => { ran++; await new Promise(r => setTimeout(r, 50)); return { newJobs: 3 }; } };
       throw new Error("unexpected " + name);
     },
@@ -263,11 +267,11 @@ test("generated files: packs and screenshots", async () => {
   assert.equal((await fetch(`${srv.url}/files/packs/${enc(ID)}/cover-letter.pdf`)).status, 404); // absent
   assert.equal((await raw(`/files/packs/..%2f..%2f/resume.pdf`)).status, 404);
   // a pack saved with resume_pdf keeps the user's file name; serve exactly that one
-  const own = "ashby:soylent:9", dir = packDir(own);
-  writeFileSync(join(dir, "Jane_Doe_Resume.pdf"), "%PDF-own");
+  const own = "ashby:lio:9", dir = packDir(own);
+  writeFileSync(join(dir, "Jane_Doe_Product.pdf"), "%PDF-own");
   writeFileSync(join(dir, "Other.pdf"), "%PDF-other");
-  writeFileSync(join(dir, "pack.json"), JSON.stringify({ resumePdf: join(dir, "Jane_Doe_Resume.pdf") }));
-  const mine = await fetch(`${srv.url}/files/packs/${enc(own)}/Jane_Doe_Resume.pdf`);
+  writeFileSync(join(dir, "pack.json"), JSON.stringify({ resumePdf: join(dir, "Jane_Doe_Product.pdf") }));
+  const mine = await fetch(`${srv.url}/files/packs/${enc(own)}/Jane_Doe_Product.pdf`);
   assert.equal(mine.status, 200);
   assert.equal(mine.headers.get("content-type"), "application/pdf");
   assert.equal(await mine.text(), "%PDF-own");
@@ -280,7 +284,7 @@ test("generated files: packs and screenshots", async () => {
 });
 
 test("pack files: non-ASCII and quoted names get a safe content-disposition", async () => {
-  const id = "ashby:soylent:10", dir = packDir(id);
+  const id = "ashby:lio:10", dir = packDir(id);
   for (const [name, ascii, utf8] of [
     ["Noël Résumé.pdf", "No_l R_sum_.pdf", "No%C3%ABl%20R%C3%A9sum%C3%A9.pdf"],
     ["简历 2026.pdf", "__ 2026.pdf", "%E7%AE%80%E5%8E%86%202026.pdf"], // not even latin1: a raw header throws (500)
@@ -296,7 +300,7 @@ test("pack files: non-ASCII and quoted names get a safe content-disposition", as
 });
 
 test("pack files: '.', '..', empty and path names are never served, even when pack.json lists them", async () => {
-  const id = "ashby:soylent:11", dir = packDir(id);
+  const id = "ashby:lio:11", dir = packDir(id);
   writeFileSync(join(dir, "resume.pdf"), "%PDF-x");
   for (const bad of ["..", ".", "/tmp/.."]) {
     writeFileSync(join(dir, "pack.json"), JSON.stringify({ resumePdf: bad, coverLetterPdf: "." }));
@@ -315,6 +319,18 @@ test("Host header must be loopback (DNS rebinding)", async () => {
   assert.equal(status, 403);
 });
 
+test("GET /api/jobs/:id marks a pack whose resume is the master resume unchanged as baseResume, so the drawer never calls it tailored", async () => {
+  const { saveResume, loadResume } = await import("../src/profile.js");
+  saveResume({ name: "Jane Doe", contact: { email: "jane@example.com" }, experience: [{ company: "Acme", title: "Engineer", bullets: ["Built 3 tools"] }], education: [] });
+  const id = "greenhouse:acme:base";
+  db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "acme", company: "Acme", title: "Analyst", location: "NYC", remote: false, description: "d", url: "https://x/b", applyUrl: "https://x/b" }]);
+  const pack = (resume: unknown) => writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume, answers: {}, warnings: [], createdAt: "2026-11-01T00:00:00.000Z" }));
+  pack(loadResume());
+  assert.equal((await j(`/api/jobs/${enc(id)}`)).body.pack.baseResume, true);
+  pack({ ...loadResume(), experience: [{ company: "Acme", title: "Engineer", bullets: ["Built 3 tools for the sales team"] }] });
+  assert.equal((await j(`/api/jobs/${enc(id)}`)).body.pack.baseResume, undefined);
+});
+
 test("PUT /api/jobs/:id/pack: header guard, validation, merge, TODO list, locked statuses", async () => {
   const { saveResume } = await import("../src/profile.js");
   saveResume({ name: "Jane Doe", contact: { email: "jane@example.com" }, experience: [{ company: "Acme", title: "Engineer", bullets: ["Built 3 tools"] }], education: [] });
@@ -323,7 +339,7 @@ test("PUT /api/jobs/:id/pack: header guard, validation, merge, TODO list, locked
 
   assert.equal((await put({ answers: { "Why us?": "x" } })).status, 400);                // no pack yet
   writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume: { name: "Jane Doe", contact: {}, experience: [], education: [] },
-    answers: { "Why us?": "TODO (you): one specific, true reason.", "Salary?": "TODO (you): number", "Start?": "Two weeks" },
+    answers: { "Why us?": "TODO (Sam): one specific, true reason.", "Salary?": "TODO (Sam): number", "Start?": "Two weeks" },
     warnings: [], createdAt: "2026-10-13T00:00:00.000Z", needsTailoredCut: true }));
 
   assert.equal((await put({ answers: { "Why us?": "x" } }, { "content-type": "application/json" })).status, 403);
@@ -396,6 +412,18 @@ test("job detail: the screenshot is the latest fill's or newer, never an empty f
   assert.equal(await shot(), undefined);
 });
 
+test("job detail: a pack's screenshot is sent only when the file exists", async () => {
+  db.upsertJobs([job("4", { description: "short" })]);
+  const id = "greenhouse:acme:4";
+  const pack = (screenshot: string) => writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, answers: {}, warnings: [], createdAt: "2026-11-01T00:00:00.000Z", screenshot }));
+  pack("gone.png");
+  const body = (await j(`/api/jobs/${enc(id)}`)).body;
+  assert.ok(body.pack, "the pack is still sent");
+  assert.equal(body.pack.screenshot, undefined, "a missing file is not offered to the Review sheet");
+  pack("a.png");
+  assert.equal((await j(`/api/jobs/${enc(id)}`)).body.pack.screenshot, "a.png");
+});
+
 test("GET /api/scoreboard: the strategy scoreboard as JSON, and the dashboard has a Scoreboard view", async () => {
   const r = await j("/api/scoreboard");
   assert.equal(r.status, 200);
@@ -441,6 +469,30 @@ test("GET /api/followups: every row carries its kind, and the dashboard handles 
   for (const id of [draft.id, held.id, dead.id, sent.id]) o.updateOutreach(id, { status: "closed" });
 });
 
+test("GET /api/outreach marks drafts parked with HOLD (capitals, as a word) so the dashboard can keep them out of Ready to send", async () => {
+  const o = await import("../src/outreach.js");
+  const mk = (person: string, notes: string) => o.draftOutreach({ company: "Acme", jobId: ID, person, channel: "email", message: "Hi there", notes });
+  const parked = [mk("Hold One", "HOLD until the referral lands"), mk("Hold Two", "warm intro first, HOLD")];
+  const ready = [mk("Ready One", "holder of the budget"), mk("Ready Two", "on hold? no, send"), mk("Ready Three", "HOLDING pattern")];
+  const rows = (await j("/api/outreach")).body as any[];
+  for (const d of parked) assert.equal(rows.find(x => x.id === d.id).onHold, true, d.person);
+  for (const d of ready) assert.ok(!rows.find(x => x.id === d.id).onHold, d.person);
+  for (const d of [...parked, ...ready]) o.updateOutreach(d.id, { status: "closed" });
+});
+
+test("GET /api/outreach gives a draft inside the scoreboard's 48-hour person window its hours left, so Ready to send can lead with it", async () => {
+  const o = await import("../src/outreach.js");
+  const job = "greenhouse:windowco:1";
+  db.upsertJobs([{ id: job, ats: "greenhouse", boardSlug: "windowco", company: "WindowCo", title: "Engineer", location: "Remote", remote: true, description: "d", url: "https://x/w", applyUrl: "https://x/w" }]);
+  db.setApplication(job, { status: "submitted", submittedAt: new Date(Date.now() - 5 * 3600e3).toISOString() });
+  const d = o.draftOutreach({ company: "WindowCo", jobId: job, person: "Win Dow", channel: "email", message: "Hi there" });
+  const old = o.draftOutreach({ company: "Acme", person: "No Window", channel: "email", message: "Hi there" });
+  const rows = (await j("/api/outreach")).body as any[];
+  assert.equal(rows.find(x => x.id === d.id).windowHoursLeft, 43);
+  assert.equal(rows.find(x => x.id === old.id).windowHoursLeft, undefined);
+  for (const x of [d, old]) o.updateOutreach(x.id, { status: "closed" });
+});
+
 test("POST /api/outreach/:id message edits a draft, the list shows it, and a sent row refuses with 400", async () => {
   const o = await import("../src/outreach.js");
   const d = o.draftOutreach({ company: "Acme", jobId: ID, person: "Webb", channel: "email", message: "v1" });
@@ -459,6 +511,20 @@ test("POST /api/outreach/:id message edits a draft, the list shows it, and a sen
   assert.match(bad.body.error, /already sent/);
   assert.equal((await j("/api/outreach")).body.find((x: any) => x.id === d.id).message, "v2 from the dashboard");
   o.updateOutreach(d.id, { status: "closed" });
+});
+
+test("GET /api/outreach returns the saved profile URL, and POST contact saves one on a sent row without touching its status or message", async () => {
+  const o = await import("../src/outreach.js");
+  const s = o.logOutreach({ company: "Acme", jobId: ID, person: "Kareem", channel: "linkedin", message: "sent note" });
+  assert.equal((await j("/api/outreach")).body.find((x: any) => x.id === s.id).contact, undefined);
+  const r = await post(`/api/outreach/${s.id}`, { contact: "https://www.linkedin.com/in/kareem/" });
+  assert.equal(r.status, 200);
+  const row = (await j("/api/outreach")).body.find((x: any) => x.id === s.id);
+  assert.equal(row.contact, "https://www.linkedin.com/in/kareem/", "the Outreach page links the name to this");
+  assert.equal(row.status, "sent");
+  assert.equal(row.message, "sent note");
+  assert.equal(row.lastTouchAt, s.lastTouchAt, "saving a profile is not a touch");
+  o.updateOutreach(s.id, { status: "closed" });
 });
 
 test("POST /api/outreach/:id: reopening a sent row as a draft, an unknown status and a non-string message are 400s that write nothing", async () => {
@@ -598,10 +664,10 @@ test("GET /api/todos groups one question across packs and leaves out filled and 
   const pack = (id: string, answers: Record<string, string>, coverLetter?: string) =>
     writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume: { name: "Jane Doe", contact: {}, experience: [], education: [] },
       answers, ...(coverLetter ? { coverLetter } : {}), warnings: [], createdAt: "2026-11-01T00:00:00.000Z" }));
-  pack(ids[0], { "Why us?": "TODO (you): one true reason.", "Start?": "Two weeks", "Relocate?": "" });
-  pack(ids[1], { "Why us?": "TODO (you): why this team.", "Start?": "Two weeks" }, "Dear Co8,\nTODO (you): opening line");
-  pack(ids[2], { "Why us?": "TODO (you): left over" }); // filled: its form is open, not a to-do here
-  pack(ids[3], { "Why us?": "TODO (you): left over" }); // submitted
+  pack(ids[0], { "Why us?": "TODO (Sam): one true reason.", "Start?": "Two weeks", "Relocate?": "" });
+  pack(ids[1], { "Why us?": "TODO (Sam): why this team.", "Start?": "Two weeks" }, "Dear Co8,\nTODO (Sam): opening line");
+  pack(ids[2], { "Why us?": "TODO (Sam): left over" }); // filled: its form is open, not a to-do here
+  pack(ids[3], { "Why us?": "TODO (Sam): left over" }); // submitted
   db.setApplication(ids[0], { status: "drafted" });
   db.setApplication(ids[1], { status: "saved" });
   db.setApplication(ids[2], { status: "filled", confirmationCode: "TOD234" });
@@ -615,7 +681,7 @@ test("GET /api/todos groups one question across packs and leaves out filled and 
   const first = why.jobs.find((x: any) => x.jobId === ids[0]);
   assert.equal(first.company, "Co7");
   assert.equal(first.title, "Engineer 7");
-  assert.equal(first.current, "TODO (you): one true reason.");
+  assert.equal(first.current, "TODO (Sam): one true reason.");
   assert.deepEqual(mine.find(g => g.question === "Relocate?").jobs.map((x: any) => x.jobId), [ids[0]]);
   const cover = mine.find(g => g.question === "Cover letter");
   assert.equal(cover.cover, true);
@@ -658,4 +724,40 @@ test("GET /api/browser: one probe of the fill browser's DevTools port, cached", 
     if (prev === undefined) delete process.env.OPENAPPLY_CDP_PORT; else process.env.OPENAPPLY_CDP_PORT = prev;
     fake.close();
   }
+});
+
+test("POST /api/jobs/:id/drop-nudge: the 48-hour person nudge goes for good, the application stays as it is", async () => {
+  const id = "greenhouse:initech:7";
+  db.upsertJobs([{ ...job("7"), id, boardSlug: "initech", company: "Initech" }]);
+  const flags = async () => ((await j("/api/scoreboard")).body.personFlags as { jobId: string }[]).map(f => f.jobId);
+  assert.equal((await post(`/api/jobs/${enc(id)}/drop-nudge`)).status, 400, "no application yet: nothing to drop");
+  await post(`/api/jobs/${enc(id)}/save`);
+  assert.equal((await post(`/api/jobs/${enc(id)}/status`, { status: "submitted" })).body.status, "submitted");
+  assert.ok((await flags()).includes(id), "a fresh submission with no person named is flagged");
+  assert.equal((await post(`/api/jobs/${enc(id)}/drop-nudge`, undefined, { "content-type": "application/json" } as any)).status, 403, "CSRF header required");
+  const r = await post(`/api/jobs/${enc(id)}/drop-nudge`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.dropped, true);
+  assert.ok(!(await flags()).includes(id), "dropped: no longer flagged");
+  assert.ok(!(await flags()).includes(id), "and stays dropped on the next read");
+  const d = await j(`/api/jobs/${enc(id)}`);
+  assert.equal(d.body.application.status, "submitted", "the application's status is untouched");
+  assert.ok(d.body.events.some((e: { kind: string }) => e.kind === "nudge_dropped"), "the drop shows in the job's history");
+  assert.equal((await post(`/api/jobs/${enc(id)}/drop-nudge`)).status, 200, "dropping twice is harmless");
+  assert.equal((await post(`/api/jobs/${enc("nope:x:1")}/drop-nudge`)).status, 404);
+});
+
+test("POST /api/intros logs a warm intro, the scoreboard counts it by company, and bad input is a 400", async () => {
+  const before = (await j("/api/scoreboard")).body.outcomes.warm.applications;
+  const r = await post("/api/intros", { company: "Vouch Co", person: "Pat Reed", via: "Sam Lee", date: "2026-02-03", outcome: "conversation" });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.channel, r.body.status], ["intro", "meeting"]);
+  const sbd = (await j("/api/scoreboard")).body;
+  assert.equal(sbd.outcomes.warm.applications, before + 1);
+  assert.ok(sbd.warmTouches.some((t: any) => t.company === "Vouch Co" && t.person === "Pat Reed" && /Sam Lee/.test(t.notes)));
+  assert.equal((await post("/api/intros", { company: "Vouch Co" })).status, 400);
+  assert.equal((await post("/api/intros", { company: "Vouch Co", person: "Pat Reed", outcome: "hired" })).status, 400);
+  const app = readFileSync(join(import.meta.dirname, "..", "ui", "app.js"), "utf8");
+  assert.match(app, /id="warmForm"/);
+  assert.match(app, /Cold notes sent/);
 });

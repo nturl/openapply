@@ -12,7 +12,7 @@ const db = await import("../src/db.js");
 const profile = await import("../src/profile.js");
 const imp = await import("../src/resume-import.js");
 const tailor = await import("../src/tailor.js");
-const { closePdfBrowser } = await import("../src/pdf.js");
+const { closePdfBrowser, texEngine } = await import("../src/pdf.js");
 after(() => closePdfBrowser());
 
 const JOB = "greenhouse:globex:1";
@@ -29,6 +29,8 @@ test("brief carries rules, voice samples and user-input questions", async () => 
   assert.ok(b.rules.some(r => /match this voice/i.test(r)));
   assert.ok(b.rules.every(r => !r.includes("—")));
   assert.equal(b.voiceSamples.length, 1);
+  assert.equal((b.profile as any).voiceSamples, undefined, "voice samples come once, at the top level");
+  assert.equal(b.profile?.firstName, "Jane");
   assert.ok(b.needsUserInput.length >= 1);
   assert.ok(b.questionsHint.some(q => /Globex/.test(q)));
   await assert.rejects(tailor.tailoringBrief("nope"));
@@ -97,7 +99,7 @@ test("updatePack merges dashboard edits, keeps the resume file and flags, re-che
   const own = join(process.env.OPENAPPLY_HOME!, "Jane_Doe_Edit.pdf");
   writeFileSync(own, "%PDF-1.5 own build");
   const first = await tailor.savePack(id, { resume: master, resumePdf: own, coverLetter: "Dear Globex,\n\nShort and true.\n\nJane Doe",
-    answers: { "Why Globex?": "TODO (you): one specific, true reason.", "Start date?": "Two weeks" } });
+    answers: { "Why Globex?": "TODO (Sam): one specific, true reason.", "Start date?": "Two weeks" } });
   writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ ...first, needsTailoredCut: true })); // as a dashboard draft leaves it
   writeFileSync(first.coverLetterPdf!, "sentinel"); // proves whether the letter was re-rendered
 
@@ -138,7 +140,7 @@ test("without a TeX engine the cover letter falls back to the HTML renderer with
   } finally { delete process.env.OPENAPPLY_TEX; }
 });
 
-test("a letter with a glyph Latin Modern lacks falls back to the HTML renderer with a warning naming it", async () => {
+test("a letter with a glyph Latin Modern lacks falls back to the HTML renderer with a warning naming it", { skip: !texEngine() && "no TeX engine on this machine" }, async () => {
   const id = "greenhouse:globex:7";
   db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "T", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
   const pack = await tailor.savePack(id, { resume: master, coverLetter: "Dear Globex,\n\nShipped it \u{1F680} on time.\n\nJane Doe" });
@@ -172,7 +174,7 @@ test("updatePack refuses once submitted or later, voids a filled form, and refus
 test("concurrent updatePack calls are serialized: an answer saved during a letter render is not lost", async () => {
   const id = "greenhouse:globex:5";
   db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "T", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
-  await tailor.savePack(id, { resume: master, coverLetter: "Dear Globex,\n\nShort and true.\n\nJane Doe", answers: { "Start date?": "Two weeks", "Why Globex?": "TODO (you): reason" } });
+  await tailor.savePack(id, { resume: master, coverLetter: "Dear Globex,\n\nShort and true.\n\nJane Doe", answers: { "Start date?": "Two weeks", "Why Globex?": "TODO (Sam): reason" } });
   const [a, b] = await Promise.all([
     tailor.updatePack(id, { coverLetter: "Dear Globex,\n\nA newer, still true letter.\n\nJane Doe" }), // slow: renders a PDF
     tailor.updatePack(id, { answers: { "Why Globex?": "I use your API every week." } }),
@@ -196,7 +198,7 @@ test("an answer or letter naming another pipeline company is flagged; this compa
 });
 
 test("packTodos: TODO placeholders and blank answers are unfinished", () => {
-  assert.deepEqual(tailor.packTodos({ answers: { a: "todo (sam): x", b: "", c: "  \n ", d: "Done" }, coverLetter: "Hi TODO (you)" }), ["a", "b", "c", "Cover letter"]);
+  assert.deepEqual(tailor.packTodos({ answers: { a: "todo (sam): x", b: "", c: "  \n ", d: "Done" }, coverLetter: "Hi TODO (Sam)" }), ["a", "b", "c", "Cover letter"]);
   assert.deepEqual(tailor.packTodos({ answers: { d: "Done" } }), []);
   assert.deepEqual(tailor.packTodos(undefined), []);
 });
@@ -212,7 +214,160 @@ test("savePack warns at save time when the user keeps their own resume PDF and r
   assert.ok(!(await tailor.savePack(JOB, { resume: master, resumePdf: own })).warnings.some(w => NO_PDF.test(w)));
 });
 
-test("packTodos: a marker naming someone other than \"you\" (older packs) still counts as unfinished", () => {
-  assert.deepEqual(tailor.packTodos({ answers: { a: "TODO (Jane): reason", b: "todo (jane): x", c: "Done" }, coverLetter: "Dear team, TODO (Jane): why us" }), ["a", "b", "Cover letter"]);
-  assert.deepEqual(tailor.packTodos({ answers: { a: "TODO list: ship it", b: "I will (todo) it" } }), []);
+test("brief: a question with no profile answer offers answers already sent elsewhere, interviews first", async () => {
+  const id = "greenhouse:globex:50";
+  const SQL = "Do you have experience with SQL?";
+  const WHY = "Why do you want to work at Globex?";
+  db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "Data Engineer", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+  db.kvSetJson(`formq:${id}`, { at: Date.now(), fields: [
+    { key: "first_name", label: "First Name", type: "text", required: true },
+    { key: "q1", label: SQL, type: "textarea", required: true },
+    { key: "q2", label: WHY, type: "textarea", required: true },
+  ] });
+  const sent = (n: number, company: string, status: any, answers: Record<string, string>) => {
+    const jid = `greenhouse:${company.toLowerCase()}:${n}`;
+    db.upsertJobs([{ id: jid, ats: "greenhouse", boardSlug: company.toLowerCase(), company, title: "Engineer", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+    db.setApplication(jid, { status, ...(status === "drafted" ? {} : { submittedAt: "2026-01-05T10:00:00.000Z" }) });
+    tailor.writePack(jid, { jobId: jid, resume: master, answers, warnings: [], createdAt: "2026-01-05T10:00:00.000Z" });
+  };
+  sent(51, "Hooli", "interview", { "Do you have SQL experience?": "Yes, daily SQL at Acme Robotics." });
+  sent(52, "Initech", "submitted", { [SQL]: "Yes, five years of Postgres.", "Why do you want to work at Initech?": "Their API docs are the best I have read." });
+  sent(53, "Umbrella", "submitted", { [SQL]: "Yes, I would use SQL at Umbrella every day." }); // names its own company
+  sent(54, "Vandelay", "rejected", { [SQL]: "TODO (Sam): answer this form question" });
+  sent(55, "Pied", "drafted", { [SQL]: "Never sent." });
+  // Hooli was sent first, so newest-first alone would put Initech ahead; Hooli reached interview and leads
+  const b = await tailor.tailoringBrief(id);
+  const q = (label: string) => b.formQuestions!.find(x => x.question === label)! as any;
+  assert.deepEqual(q(SQL).sentBefore, [
+    { company: "Hooli", answer: "Yes, daily SQL at Acme Robotics.", status: "interview" },
+    { company: "Initech", answer: "Yes, five years of Postgres.", status: "submitted" },
+  ]);
+  assert.equal(q(WHY).sentBefore, undefined, "why-us answers are never offered across companies");
+  assert.equal(q("First Name").sentBefore, undefined);
+});
+
+test("avoidNamesInProse: the brief says what to say instead, and a letter or answer that names one is flagged; the resume is not", async () => {
+  const before = profile.loadProfile()!;
+  profile.saveProfile({ avoidNamesInProse: [{ name: "Beta Labs", sayInstead: "a payments startup" }] } as any);
+  try {
+    const b = await tailor.tailoringBrief(JOB);
+    assert.ok(b.rules.some(r => r.includes("Beta Labs") && r.includes("a payments startup")), b.rules.join("\n"));
+    const pack = await tailor.savePack(JOB, { resume: master, coverLetter: "Dear Globex,\n\nAt beta labs I shipped billing.\n\nJane",
+      answers: { "Tell us about a project": "I built the billing service at Beta Labs.", "Anything else?": "Betalabsy is not a name." } });
+    const named = pack.warnings.filter(w => /Beta Labs/.test(w) && /a payments startup/.test(w));
+    assert.equal(named.length, 2, pack.warnings.join("\n"));
+    assert.ok(named.some(w => /cover letter/i.test(w)));
+    assert.ok(named.some(w => w.includes('"Tell us about a project"')));
+    assert.ok(!pack.warnings.some(w => /Anything else/.test(w) && /Beta Labs/.test(w)), "whole words only");
+  } finally {
+    profile.saveProfile({ avoidNamesInProse: before.avoidNamesInProse ?? [] } as any);
+  }
+});
+
+test("a dismissed review flag stops blocking and stays dismissed through edits, a re-save and the next review; undismiss brings it back", async () => {
+  const before = profile.loadProfile()!;
+  profile.saveProfile({ avoidNamesInProse: [{ name: "Beta Labs", sayInstead: "my last full-time role" }] } as any);
+  const Q = "Tell us about a project you led";
+  const J = "greenhouse:globex:dismiss";
+  db.upsertJobs([{ id: J, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "Solutions Engineer", location: "NYC", remote: false, description: "d", url: "u", applyUrl: "u" }]);
+  try {
+    const job = db.getJob(J)!;
+    await tailor.savePack(J, { resume: master, answers: { [Q]: "I led the billing rebuild at Beta Labs, end to end." } });
+    const problem = tailor.packProblems(job, tailor.loadPack(J)!).find(p => p.question === Q)?.problem;
+    assert.match(problem ?? "", /Names Beta Labs/);
+    assert.ok(tailor.openTodos(job, tailor.loadPack(J)!).includes(Q));
+
+    const p = await tailor.updatePack(J, { dismiss: [{ question: Q, problem: problem! }] });
+    assert.deepEqual(p.dismissedProblems, { [Q]: [problem] });
+    assert.deepEqual(tailor.packProblems(job, p), []);
+    assert.ok(!tailor.openTodos(job, p).includes(Q));
+    assert.deepEqual((await tailor.updatePack(J, { dismiss: [{ question: Q, problem: problem! }] })).dismissedProblems, { [Q]: [problem] }, "no duplicates");
+
+    const edited = await tailor.updatePack(J, { answers: { [Q]: "I led the billing rebuild at Beta Labs, from design to launch." } });
+    assert.deepEqual(tailor.packProblems(job, edited), [], "an edit keeps the dismissal");
+    const resaved = await tailor.savePack(J, { resume: master, answers: { [Q]: edited.answers[Q], "Anything else?": "No." } });
+    assert.deepEqual(resaved.dismissedProblems, { [Q]: [problem] }, "a re-saved pack keeps it");
+
+    const back = await tailor.updatePack(J, { undismiss: [{ question: Q, problem: problem! }] });
+    assert.equal(back.dismissedProblems, undefined);
+    assert.equal(tailor.packProblems(job, back).length, 1);
+    await assert.rejects(tailor.updatePack(J, { dismiss: [{ question: "Not asked", problem: "x" }] }), /not a question in this pack/);
+  } finally {
+    profile.saveProfile({ avoidNamesInProse: before.avoidNamesInProse ?? [] } as any);
+  }
+});
+
+test("avoidClaims: each one in the letter or an answer is flagged, and one warning lists the ones the resume still holds", async () => {
+  const before = profile.loadProfile()!;
+  profile.saveProfile({ avoidClaims: ["$2.4M", "900 GitHub stars", "38%", "never on the resume"] });
+  try {
+    const pack = await tailor.savePack(JOB, { resume: master, coverLetter: "Dear Globex,\n\nI cut API latency by 38% at Acme Robotics.\n\nJane",
+      answers: { "Tell us about a project": "Tidepool has 900 GitHub stars." } });
+    const w = pack.warnings;
+    assert.ok(w.some(x => x.includes('"38%"') && /cover letter/.test(x) && /avoid list/.test(x)), w.join("\n"));
+    assert.ok(w.some(x => x.includes('"900 GitHub stars"') && x.includes('"Tell us about a project"') && /avoid list/.test(x)), w.join("\n"));
+    const res = w.filter(x => /^Resume/.test(x) && /avoid list/.test(x));
+    assert.equal(res.length, 1, w.join("\n"));
+    assert.match(res[0], /3 claims/);
+    for (const c of ["$2.4M", "900 GitHub stars", "38%"]) assert.ok(res[0].includes(`"${c}"`), res[0]);
+    assert.ok(!res[0].includes("never on the resume"));
+  } finally {
+    profile.saveProfile({ avoidClaims: before.avoidClaims ?? [] });
+  }
+});
+
+test("reviewPack recomputes the truth guard against today's records and keeps render notes, without rewriting the pack", async () => {
+  const id = "greenhouse:globex:fresh";
+  db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "Engineer", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+  const saved = await tailor.savePack(id, { resume: master, answers: { "Biggest win?": "I ran 37 customer pilots in one quarter." } });
+  assert.ok(saved.warnings.some(w => w.includes('"37"')), "flagged at save");
+  const stored = { ...saved, warnings: [...saved.warnings, "Resume renders at 2 pages; cut it to one page"] };
+  tailor.writePack(id, stored);
+  profile.saveProfile({ proofPoints: ["I ran 37 customer pilots in one quarter."] });
+  try {
+    const fresh = tailor.reviewPack(id)!;
+    assert.ok(!fresh.warnings.some(w => w.includes('"37"')), "the guard now backs it");
+    assert.ok(fresh.warnings.includes("Resume renders at 2 pages; cut it to one page"), "render notes stay as stored");
+    assert.deepEqual(tailor.loadPack(id)!.warnings, stored.warnings, "the file is not rewritten on read");
+    assert.equal(tailor.reviewPack("nope"), undefined);
+  } finally {
+    profile.saveProfile({ proofPoints: [] });
+  }
+});
+
+test("savePack leaves out TODO placeholders the form mapper answers from the profile, as openTodos does", async () => {
+  const id = "greenhouse:globex:grad";
+  db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "Engineer", location: "NYC", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+  const Q = "If you're less than 3 years out of school, what is your undergraduate GPA?";
+  const pack = await tailor.savePack(id, { resume: master, answers: { [Q]: "TODO (Sam): answer this form question", "Why Globex?": "TODO (Sam)" } });
+  assert.deepEqual(tailor.packTodos(pack), ["Why Globex?"], "the 2018 graduate's GPA question is the mapper's N/A, not a TODO");
+  assert.deepEqual(tailor.packTodos(pack), tailor.openTodos(db.getJob(id)!, pack));
+  assert.equal(Object.hasOwn(tailor.loadPack(id)!.answers, Q), false);
+});
+
+test("a TODO the user wrote stays open; only the generated seed or a blank yields to the form mapper, never on pay or office questions", async () => {
+  const id = "greenhouse:globex:notes";
+  db.upsertJobs([{ id, ats: "greenhouse", boardSlug: "globex", company: "Globex", title: "Engineer", location: "New York, NY", remote: false, description: "x", url: "u", applyUrl: "u" }]);
+  const SEED = "TODO (Sam): answer this form question";
+  const PAYQ = "What are your salary expectations?";
+  const ONSITE = "Are you able to work on-site in our New York office 3 days a week?";
+  const GPA = "If you're less than 3 years out of school, what is your undergraduate GPA?";
+  const GPA2 = "If you are less than 3 years out of school, what was your undergraduate GPA?";
+  profile.saveProfile({ location: "New York, NY", savedAnswers: { "Can you work on-site in New York 3 days a week?": "Yes" } });
+  try {
+    tailor.writePack(id, { jobId: id, resume: master, warnings: [], createdAt: "2026-11-01T00:00:00.000Z", answers: {
+      [PAYQ]: "TODO (Sam): one number in dollars, no text", [ONSITE]: SEED, [GPA]: "TODO (Sam): check my transcript", [GPA2]: SEED } });
+    const job = db.getJob(id)!;
+    assert.deepEqual(tailor.openTodos(job, tailor.loadPack(id)!).sort(), [ONSITE, GPA, PAYQ].sort(),
+      "the user's own notes and the on-site seed stay open; only the GPA seed is the mapper's");
+    await tailor.alignPack(id);
+    const after = tailor.loadPack(id)!;
+    assert.equal(after.answers[PAYQ], "TODO (Sam): one number in dollars, no text", "a fill never writes the saved salary over the user's note");
+    assert.equal(after.answers[ONSITE], SEED);
+    assert.equal(after.answers[GPA], "TODO (Sam): check my transcript");
+    assert.equal(Object.hasOwn(after.answers, GPA2), false, "the GPA seed still goes to the mapper's N/A");
+    assert.deepEqual(tailor.packTodos(after).sort(), [ONSITE, GPA, PAYQ].sort());
+  } finally {
+    profile.saveProfile({ location: undefined, savedAnswers: { "Can you work on-site in New York 3 days a week?": null as any } });
+  }
 });

@@ -148,7 +148,7 @@ export function applyOutcomes(items: OutcomeItem[]): OutcomeReport {
 
     if (item.kind === "rejected") {
       for (const o of listOutreach()) {
-        if ((o.status !== "sent" && o.status !== "draft") || !(o.jobId === app.jobId || sameCompany(o.company, app.job!.company))) continue;
+        if ((o.status !== "sent" && o.status !== "accepted" && o.status !== "draft") || !(o.jobId === app.jobId || sameCompany(o.company, app.job!.company))) continue;
         if (report.proposals.some(p => p.outreachId === o.id)) continue;
         report.proposals.push({ outreachId: o.id, action: "close", company: o.company, person: o.person, status: o.status,
           reason: `${app.job!.company} rejected ${app.job!.title} (${date})` });
@@ -160,12 +160,15 @@ export function applyOutcomes(items: OutcomeItem[]): OutcomeReport {
 
 export interface AgeOutProposal { jobId: string; company: string; title: string; daysSince: number; propose: "ghosted" }
 
-/** Submitted applications with no answer for `days` or more, oldest first. Proposed only: never moved automatically. */
+/**
+ * Submitted applications made through OpenApply with no answer for `days` or more, oldest first; imported history
+ * (source "history") is left out, as pipeline_summary's counts leave it out. Proposed only: never moved automatically.
+ */
 export function ageOutProposals(days = 45): AgeOutProposal[] {
   const now = Date.now();
   return listApplications("submitted")
     .map(a => ({ a, age: now - Date.parse(a.submittedAt ?? a.updatedAt) }))
-    .filter(({ a, age }) => a.job && age > days * DAY)
+    .filter(({ a, age }) => a.job && a.source !== "history" && age > days * DAY)
     .map(({ a, age }) => ({ a, daysSince: Math.floor(age / DAY) }))
     .sort((x, y) => y.daysSince - x.daysSince)
     .map(({ a, daysSince }) => ({ jobId: a.jobId, company: a.job!.company, title: a.job!.title, daysSince, propose: "ghosted" as const }));

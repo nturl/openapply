@@ -20,7 +20,7 @@
  *           or [{"name": "Retool", "website": "https://retool.com"}, ...]  (slugs derived from name/domain)
  *           or ["Company name", ...]
  *
- * For every company name up to ~5 slug variants are derived (joined, hyphenated, first word,
+ * For each company name up to ~5 slug variants are derived (joined, hyphenated, first word,
  * domain label, suffix-stripped) and every ATS is tried. Probes use a ~24-wide pool, a 10s
  * timeout and one retry with backoff on 429/5xx. Results are cached in test/.tmp/probe-cache.json,
  * so reruns only touch new candidates or stale entries. All endpoints are public JSON.

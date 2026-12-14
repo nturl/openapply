@@ -1,10 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { FormField, Profile } from "../src/types.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FormField, Profile, Resume } from "../src/types.js";
 
+process.env.OPENAPPLY_HOME = mkdtempSync(join(tmpdir(), "oa-fieldmap-"));
 const { suggest, pickOptions, toDate } = await import("../src/apply/fieldmap.js");
 
-// The real option lists from a live Greenhouse form (boards-api.greenhouse.io/v1/boards/<slug>/jobs/<id>?questions=true).
+// The real option lists from Motive's live Greenhouse form (boards-api.greenhouse.io gomotive/jobs/8693228002?questions=true).
 const AI_EXPERIENCE = [
   "I use AI tools daily as part of my professional job duties for my employer, but don't teach others.",
   "I use AI tools daily as part of my professional job duties for my employer, and I teach others.",
@@ -60,11 +64,11 @@ test("multi-select: an answer worded differently from the options picks one opti
 });
 
 test("education: school, degree and discipline come from the profile; lists need the exact listed wording", () => {
-  const profile: Profile = { firstName: "A", lastName: "B", email: "a@b.c", education: [{ school: "Riverside University", degree: "Bachelor's Degree", discipline: "Information Science", endYear: 2023 }] };
+  const profile: Profile = { firstName: "A", lastName: "B", email: "a@b.c", education: [{ school: "Columbia University", degree: "Bachelor's Degree", discipline: "Information Science", endYear: 2023 }] };
   const ctx = { answers: {}, files: {}, profile };
   const field = (label: string, type: FormField["type"], options?: string[]): FormField => ({ key: label, label, type, required: label !== "Start date year", options });
   const s = (f: FormField, c: typeof ctx = ctx) => suggest(f, c);
-  assert.deepEqual(s(field("School", "combobox")), { value: "Riverside University", source: "profile" });
+  assert.deepEqual(s(field("School", "combobox")), { value: "Columbia University", source: "profile" });
   assert.equal(s(field("Degree", "combobox", DEGREES))?.value, "Bachelor's Degree");
   assert.equal(s(field("End date year", "number"))?.value, "2023");
   assert.equal(s(field("Start date year", "number")), undefined, "no start year, nothing invented");
@@ -139,10 +143,273 @@ test("relocation and office-day questions about a place take only a profile or s
   assert.equal(suggest(text("Are you willing to relocate?"), { ...ctx, job: { location: "NYC", remote: false } })?.value, NY, "NYC is New York");
   // sponsorship and work authorization are never place commitments, whatever cities or start words they mention
   const auth = { ...ctx, profile: { ...profile, location: "Brooklyn, NY", needsSponsorship: false, workAuthorizedUS: true } };
-  assert.equal(suggest(yesNo("Do you now, or will you in the future, require sponsorship for employment visa status (e.g., H-1B visa, etc.) or a visa extension in order to start or continue to work legally for Umbrella in the United States?"), auth)?.value, "No");
-  assert.equal(suggest(yesNo("Are you legally authorized to work in the United States for Umbrella?"), auth)?.value, "Yes");
+  assert.equal(suggest(yesNo("Do you now, or will you in the future, require sponsorship for employment visa status (e.g., H-1B visa, etc.) or a visa extension in order to start or continue to work legally for Zyphra in the United States?"), auth)?.value, "No");
+  assert.equal(suggest(yesNo("Are you legally authorized to work in the United States for Zyphra?"), auth)?.value, "Yes");
   assert.equal(commitmentPlace("Do you have any experience in mailroom operations, reprographics, imaging services, or other related office support roles?"), undefined, "office work is not an office location");
   // start dates and the user's own pack answers are unchanged
-  assert.equal(suggest(text("When can you start working with Umbrella?"), { ...ctx, profile: { ...profile, savedAnswers: { "When can you start": "1-2 weeks" } } })?.value, "1-2 weeks");
+  assert.equal(suggest(text("When can you start working with Zyphra?"), { ...ctx, profile: { ...profile, savedAnswers: { "When can you start": "1-2 weeks" } } })?.value, "1-2 weeks");
   assert.equal(suggest(yesNo(SF_OFFICE), { ...ctx, answers: { [SF_OFFICE]: "Yes" } })?.value, "Yes");
+});
+
+test("work authorization: 'without sponsorship' questions, authorization before sponsorship, and other countries go to the user", () => {
+  const yesNo = (label: string): FormField => ({ key: label, label, type: "select", required: true, options: ["Yes", "No"] });
+  const base: Profile = { firstName: "A", lastName: "B", email: "a@b.c", workAuthorizedUS: true, needsSponsorship: false };
+  const ctx = (profile: Profile) => ({ answers: {}, files: {}, profile });
+  const WITHOUT = "Are you legally authorized to work in the United States without the need for employer sponsorship?";
+  assert.equal(suggest(yesNo(WITHOUT), ctx(base))?.value, "Yes");
+  assert.equal(suggest(yesNo(WITHOUT), ctx({ ...base, needsSponsorship: true }))?.value, "No");
+  assert.equal(suggest(yesNo(WITHOUT), ctx({ ...base, workAuthorizedUS: false }))?.value, "No");
+  assert.equal(suggest(yesNo("Are you authorized to work in the US? (Visa holders included)"), ctx(base))?.value, "Yes");
+  // a sponsorship question that mentions work authorization is still about sponsorship
+  assert.equal(suggest(yesNo("Will you now or in the future require visa sponsorship to obtain work authorization?"), ctx(base))?.value, "No");
+  assert.equal(suggest(yesNo("Will you require sponsorship?"), ctx(base))?.value, "No");
+  // the profile is about the US only: another country is the user's question, and a saved US answer does not fill it
+  const saved = { ...base, savedAnswers: { "Are you legally authorized to work in the United States?": "Yes" } };
+  for (const label of ["Are you legally authorized to work in Canada?", "Are you eligible to work in the United Kingdom?", "Do you have the right to work in the UK?",
+    "Are you authorized to work in the EU?", "Will you require visa sponsorship to work in Europe?"]) {
+    assert.equal(suggest(yesNo(label), ctx(saved)), undefined, label);
+  }
+});
+
+test("fields about another person (referrer, emergency contact, reference, manager) never get the user's own details", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "text", required: true });
+  const profile: Profile = { firstName: "Jane", lastName: "Doe", email: "jane@example.com", phone: "910-337-5450", linkedin: "https://linkedin.com/in/jane" };
+  const ctx = { answers: {}, files: {}, profile };
+  for (const label of ["Referrer's email", "Referrer name", "Who referred you? Their email", "Emergency contact phone", "Emergency contact first name",
+    "Emergency Contact Name", "Reference 1 email", "Reference phone number", "Manager's name", "Supervisor email", "Current manager LinkedIn"]) {
+    assert.equal(suggest(text(label), ctx), undefined, label);
+  }
+  // how-did-you-hear wins over the LinkedIn profile lookup
+  assert.equal(suggest(text("How did you hear about us? (LinkedIn, Twitter, friend)"), ctx)?.value, "Company website");
+  const hear: FormField = { key: "h", label: "How did you hear about this job? (e.g. LinkedIn)", type: "select", required: true, options: ["LinkedIn", "Company website", "Friend"] };
+  assert.equal(suggest(hear, ctx)?.value, "Company website");
+  // the user's own fields still fill
+  assert.equal(suggest(text("Email"), ctx)?.value, "jane@example.com");
+  assert.equal(suggest(text("Phone"), ctx)?.value, "910-337-5450");
+  assert.equal(suggest(text("LinkedIn Profile"), ctx)?.value, "https://linkedin.com/in/jane");
+  assert.equal(suggest(text("First Name"), ctx)?.value, "Jane");
+});
+
+test("number fields get plain digits or nothing", () => {
+  const num = (label: string): FormField => ({ key: label, label, type: "number", required: true });
+  const withSalary = (salaryExpectation: string) => ({ answers: {}, files: {}, profile: { firstName: "A", lastName: "B", email: "a@b.c", salaryExpectation } as Profile });
+  const SAL = "What are your salary expectations?";
+  for (const [raw, want] of [["$180,000", "180000"], ["180k", "180000"], ["$140K-$180K base", "140000"], ["150000", "150000"], ["$1.5M", "1500000"]] as const) {
+    assert.equal(suggest(num(SAL), withSalary(raw))?.value, want, raw);
+  }
+  assert.equal(suggest(num(SAL), withSalary("Open to discussing")), undefined);
+  assert.equal(ask(num("Years of experience with Python"), "5+ years"), "5");
+  assert.equal(ask(num("Years of experience with Python"), "Yes"), undefined);
+});
+
+const RELATIVES = "Do you have any family members or relatives currently employed by Acme? If yes, please provide their name and relationship.";
+const NONCOMPETE = "Have you signed a non-compete with your current employer?";
+const STREET = "Please provide your current permanent residence street address?";
+const screening: Profile = {
+  firstName: "Jane", lastName: "Doe", email: "jane@example.com", location: "Brooklyn, NY",
+  address: { street: "12 Main St Apt 3", city: "Brooklyn", state: "NY", zip: "11211" }, nonCompete: false, relativesAtEmployers: false,
+};
+const RESUME = { name: "Jane Doe", contact: {}, education: [], experience: [{ company: "Globex Inc.", title: "PM", bullets: [] }] } as Resume;
+const ACME = { company: "Acme", location: "New York, NY", remote: false };
+
+test("routine screening questions answer from the profile: address, non-compete, relatives, worked here before", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "text", required: true });
+  const yesNo = (label: string): FormField => ({ key: label, label, type: "select", required: true, options: ["Yes", "No"] });
+  const ctx = (profile: Profile, job: { company: string; location: string; remote: boolean } = ACME) => ({ answers: {}, files: {}, profile, resume: RESUME, job });
+  assert.equal(suggest(text(STREET), ctx(screening))?.value, "12 Main St Apt 3, Brooklyn, NY 11211");
+  assert.equal(suggest(text("Mailing address"), ctx(screening))?.value, "12 Main St Apt 3, Brooklyn, NY 11211");
+  assert.equal(suggest(text("Address line 1"), ctx(screening))?.value, "12 Main St Apt 3");
+  assert.equal(suggest(text("Zip code"), ctx(screening))?.value, "11211");
+  assert.equal(suggest(text("Postal code"), ctx(screening))?.value, "11211");
+  assert.equal(suggest(text("State"), ctx(screening))?.value, "NY");
+  assert.equal(suggest(text("City"), ctx(screening))?.value, "Brooklyn");
+  assert.equal(suggest(yesNo(NONCOMPETE), ctx(screening))?.value, "No");
+  assert.equal(suggest(yesNo(NONCOMPETE), ctx({ ...screening, nonCompete: true }))?.value, "Yes");
+  assert.equal(suggest(text(RELATIVES), ctx(screening))?.value, "No");
+  assert.equal(suggest(text(RELATIVES), ctx({ ...screening, relativesAtEmployers: true })), undefined, "the user names them");
+  // unset fields stay with the user, as before
+  const bare: Profile = { firstName: "Jane", lastName: "Doe", email: "jane@example.com" };
+  for (const label of [STREET, NONCOMPETE, RELATIVES, "Zip code"]) assert.equal(suggest(text(label), ctx(bare)), undefined, label);
+  // worked here before: No unless an employer on the master resume is this company
+  const BEFORE = "Have you previously worked for Acme?";
+  assert.equal(suggest(yesNo(BEFORE), ctx(bare))?.value, "No");
+  assert.equal(suggest(yesNo("Have you ever been employed by Acme or any of its subsidiaries?"), ctx(bare))?.value, "No");
+  assert.equal(suggest(yesNo("Have you previously worked for this company?"), ctx(bare))?.value, "No");
+  assert.equal(suggest(yesNo("Have you previously worked for Globex?"), ctx(bare, { company: "Globex", location: "NYC", remote: false })), undefined);
+  assert.equal(suggest(yesNo("Have you previously worked at a startup?"), ctx(bare)), undefined, "not about this company");
+  assert.equal(suggest(yesNo(BEFORE), { answers: {}, files: {}, profile: bare, job: ACME }), undefined, "no resume, no answer");
+});
+
+test("a saved screening answer covers the same question at every company; why-us and place questions keep their old matching", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "text", required: true });
+  const savedAnswers = {
+    "Any relatives at Natera?": "No",
+    "Are you a former employee of Natera?": "No",
+    "Do you have experience with Salesforce?": "Yes",
+    "Are you willing to relocate to Natera's San Francisco office?": "Yes",
+  };
+  const ctx = (job: { company: string; location: string; remote: boolean }) => ({ answers: {}, files: {}, profile: { firstName: "A", lastName: "B", email: "a@b.c", savedAnswers }, job });
+  assert.equal(suggest(text("Any relatives at Acme?"), ctx(ACME))?.value, "No");
+  assert.equal(suggest(text("Are you a former employee of Acme Labs?"), ctx({ ...ACME, company: "Acme Labs" }))?.value, "No");
+  // a company that is also a product does not inherit another product's answer
+  assert.equal(suggest(text("Do you have experience with HubSpot?"), ctx({ ...ACME, company: "HubSpot" })), undefined);
+  // a place commitment still needs a saved answer that names the place
+  assert.equal(suggest(text("Are you willing to relocate to Acme's Austin office?"), ctx({ ...ACME, location: "Austin" })), undefined);
+});
+
+test("with the screening fields set, a form asking these three questions seeds no TODO", async () => {
+  const db = await import("../src/db.js");
+  const profile = await import("../src/profile.js");
+  const tailor = await import("../src/tailor.js");
+  const job = { id: "greenhouse:acme:1", ats: "greenhouse" as const, boardSlug: "acme", company: "Acme", title: "PM", location: "New York, NY", remote: false, description: "x", url: "u", applyUrl: "u" };
+  db.upsertJobs([job]);
+  const q = (label: string, name: string) => ({ label, required: true, fields: [{ name, type: "input_text" }] });
+  const form = { questions: [q("First Name", "first_name"), q(RELATIVES, "q1"), q(NONCOMPETE, "q2"), q(STREET, "q3")] };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify(form))) as typeof fetch;
+  try {
+    profile.saveProfile(screening);
+    profile.saveResume(RESUME);
+    const brief = await tailor.tailoringBrief(job.id);
+    assert.deepEqual(brief.formQuestions!.filter(x => x.needsAnswer).map(x => x.question), []);
+    tailor.writePack(job.id, { jobId: job.id, resume: RESUME, answers: {}, warnings: [], createdAt: new Date().toISOString() });
+    assert.deepEqual(await tailor.alignPack(job.id), []);
+    // without them the three go back to the user as TODOs
+    const { writeFileSync } = await import("node:fs");
+    const { paths } = await import("../src/paths.js");
+    writeFileSync(paths.profile, JSON.stringify({ firstName: "Jane", lastName: "Doe", email: "jane@example.com" }));
+    assert.deepEqual((await tailor.alignPack(job.id)).sort(), [NONCOMPETE, RELATIVES, STREET].sort());
+  } finally { globalThis.fetch = real; }
+});
+
+test("a preferred first name field gets the preferred name; legal name fields keep the legal name", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "text", required: true });
+  const profile: Profile = { firstName: "Samuel", lastName: "Rivera", preferredName: "Sam", email: "sam@example.com" };
+  const s = (label: string, p: Profile = profile) => suggest(text(label), { answers: {}, files: {}, profile: p })?.value;
+  assert.equal(s("Preferred First Name"), "Sam");
+  assert.equal(s("Preferred name"), "Sam");
+  assert.equal(s("First Name"), "Samuel");
+  assert.equal(s("Legal first name"), "Samuel");
+  assert.equal(s("Legal Name"), "Samuel Rivera");
+  assert.equal(s("Full name"), "Samuel Rivera");
+  // no preferred name on the profile: the first name is the name they go by
+  assert.equal(s("Preferred First Name", { ...profile, preferredName: undefined }), "Samuel");
+});
+
+test("city questions get the city and state questions the state, from the address or else the location", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "text", required: true });
+  const CITY = "What city do you currently live in?", STATE = "What state do you currently live in?";
+  const noAddress: Profile = { ...screening, address: undefined };
+  const s = (label: string, profile: Profile, answers: Record<string, string> = {}) => suggest(text(label), { answers, files: {}, profile })?.value;
+  // the pack answered the state question only: the city question must not take its "NY"
+  assert.equal(s(CITY, screening, { [STATE]: "NY" }), "Brooklyn");
+  assert.equal(s(STATE, screening, { [STATE]: "NY" }), "NY");
+  assert.equal(s(CITY, noAddress, { [STATE]: "NY" }), "Brooklyn");
+  assert.equal(s(STATE, noAddress), "NY");
+  assert.equal(s("City", noAddress), "Brooklyn");
+  assert.equal(s("State", noAddress), "NY");
+  // the address wins over the location
+  assert.equal(s(CITY, { ...screening, location: "Queens, NY" }), "Brooklyn");
+  // a location with no state part gives no state
+  assert.equal(s(STATE, { ...noAddress, location: "Berlin, Germany" }), undefined);
+  // "city and state" still gets the whole location
+  assert.equal(s("What city and state do you live in?", noAddress), "Brooklyn, NY");
+});
+
+test("a saved why-us answer fills only the same company's question, never another company's", () => {
+  const text = (label: string): FormField => ({ key: label, label, type: "textarea", required: true });
+  const s = (savedAnswers: Record<string, string>, label = "Why do you want to work at Acme?") =>
+    suggest(text(label), { answers: {}, files: {}, profile: { firstName: "A", lastName: "B", email: "a@b.c", savedAnswers }, job: ACME })?.value;
+  assert.equal(s({ "Why do you want to work at Globex?": "Globex builds the tools I already use." }), undefined, "names the wrong company");
+  assert.equal(s({ "Why Globex?": "Globex builds the tools I already use." }, "Why Acme?"), undefined);
+  assert.equal(s({ "Why do you want to work at Acme?": "Acme ships to hospitals." }), "Acme ships to hospitals.");
+  assert.equal(s({ "Why do you want to work at Acme Labs?": "Acme ships to hospitals." }), "Acme ships to hospitals.");
+  // a saved question that names no company: fine, unless its answer names a company another saved why-us question names
+  assert.equal(s({ "Why do you want to work here?": "I want to build for clinicians." }), "I want to build for clinicians.");
+  assert.equal(s({ "Why do you want to work here?": "Globex builds the tools I use.", "Why Globex?": "x" }), undefined);
+  // screening answers still cover every company
+  assert.equal(s({ "Any relatives at Globex?": "No" }, "Any relatives at Acme?"), "No");
+});
+
+test("a state list matches the state either way: NY picks New York, New York picks NY", () => {
+  const select = (options: string[]): FormField => ({ key: "s", label: "What state do you currently live in?", type: "select", required: true, options });
+  assert.equal(ask(select(["New Jersey", "New York", "Pennsylvania"]), "NY"), "New York");
+  assert.equal(ask(select(["NJ", "NY", "PA"]), "New York"), "NY");
+  assert.equal(ask(select(["NJ", "NY", "PA"]), "NY"), "NY");
+  assert.equal(ask(select(["New Jersey", "Pennsylvania"]), "NY"), undefined, "never a neighbouring state");
+});
+
+test("employment block: the newest job fills company, title and dates; it never takes education, nor education work history", () => {
+  const MONTH_LIST = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const resume = { name: "Sam Rivera", contact: {}, education: [], experience: [
+    { company: "Globex", title: "Solutions Engineer", start: "2019-03", end: "01/2022", bullets: [] },
+    { company: "Initech", title: "Forward Deployed Engineer", start: "Feb 2022", end: "Nov 2024", bullets: [] },
+  ] } as Resume;
+  const profile: Profile = { firstName: "Sam", lastName: "Rivera", email: "s@example.com", noticePeriod: "2 weeks", education: [{ school: "Example State University", startYear: 2012, endYear: 2016 }] };
+  const f = (label: string, section?: FormField["section"], type: FormField["type"] = "text", options?: string[]): FormField => ({ key: label, label, type, required: true, section, options });
+  const s = (field: FormField, r: Resume | undefined = resume) => suggest(field, { answers: {}, files: {}, profile, resume: r })?.value;
+  assert.equal(s(f("Company name", "employment")), "Initech");
+  assert.equal(s(f("Title", "employment")), "Forward Deployed Engineer");
+  assert.equal(s(f("Start date month", "employment", "combobox", MONTH_LIST)), "February");
+  assert.equal(s(f("Start date year", "employment")), "2022");
+  assert.equal(s(f("End date month", "employment", "combobox", MONTH_LIST)), "November");
+  assert.equal(s(f("End date year", "employment")), "2024");
+  assert.equal(s(f("Current role", "employment", "checkbox", ["Current role"])), undefined, "an ended job is not current");
+  // an open job: the current-role box, no end date
+  const open = { ...resume, experience: [{ ...resume.experience[1], end: "Present" }, resume.experience[0]] } as Resume;
+  assert.equal(s(f("Current role", "employment", "checkbox", ["Current role"]), open), "Yes");
+  assert.equal(s(f("End date year", "employment"), open), undefined);
+  assert.equal(s(f("Company name", "employment"), open), "Initech");
+  // no work history: nothing, never the school's years or the notice period
+  for (const l of ["End date year", "Start date year", "Start date month", "Company name"]) assert.equal(s(f(l, "employment"), { ...resume, experience: [] }), undefined, l);
+  // the education block never takes work history or the notice period
+  assert.equal(s(f("End date year", "education")), "2016");
+  assert.equal(s(f("Start date year", "education")), "2012");
+  assert.equal(s(f("Start date month", "education", "combobox", MONTH_LIST)), undefined);
+  assert.equal(s(f("Company name", "education")), undefined);
+});
+
+test("saved answers cover start-date, pay-expectation and relocation questions in any of their usual wordings", () => {
+  const savedAnswers = { "When can you start": "1-2 weeks", "Salary expectations": "$140K-$180K base",
+    "Willing to relocate": "I'm based in New York, so no relocation needed." };
+  const ctx = { answers: {}, files: {}, profile: { firstName: "A", lastName: "B", email: "a@b.c", savedAnswers }, job: { location: "New York, NY", remote: false } };
+  const f = (label: string, type: FormField["type"] = "text", section?: FormField["section"]): FormField => ({ key: label, label, type, required: true, section });
+  const s = (field: FormField) => suggest(field, ctx)?.value;
+  for (const l of ["Earliest start date", "Start date", "If offered a position, what is your ideal start-date?"]) {
+    assert.equal(s(f(l)), "1-2 weeks", l);
+    assert.match(s(f(l, "date")) ?? "", /^\d{4}-\d{2}-\d{2}$/, `${l} as a date picker`);
+  }
+  for (const l of ["Compensation Requirements", "Do you have any initial compensation expectations?", "Salary expectations in $"]) assert.equal(s(f(l)), "$140K-$180K base", l);
+  assert.equal(s(f("Are you willing to relocate?")), savedAnswers["Willing to relocate"]);
+  // a number field keeps the digits rule; a pay question in another currency never takes a dollar answer
+  assert.equal(s(f("Salary expectations in $", "number")), "140000");
+  assert.equal(s(f("Expected salary (gross, in EUR)", "number")), undefined);
+  assert.equal(s(f("Expected salary (gross, in EUR)")), undefined);
+  // the Employment block's own start date is the resume's, never the notice period
+  assert.equal(s(f("Start date month", "text", "employment")), undefined);
+  assert.equal(s(f("Start date year")), undefined);
+});
+
+test("a yes/no 'are you located in <place>' question is never answered with the profile location", () => {
+  const ctx = { profile: { firstName: "N", lastName: "T", email: "e", location: "New York, NY" } as any, answers: {}, files: {} };
+  for (const label of ["Are you currently located in the Chicagoland area?", "Are you located in the Chicagoland area?"])
+    assert.equal(suggest({ key: label, label, type: "text", required: true }, ctx), undefined, label);
+  assert.equal(suggest({ key: "w", label: "Where are you currently located?", type: "text", required: true }, ctx)?.value, "New York, NY");
+});
+
+test("a question only for recent graduates gets N/A when the latest school end is more than N years back; unknown or recent stays open", () => {
+  const GPA = "If you're less than 3 years out of school, what is your undergraduate GPA?";
+  const f: FormField = { key: "q1", label: GPA, type: "text", required: true };
+  const p = { firstName: "Jane", lastName: "Doe", email: "j@x.com" } as Profile;
+  const r = (...ends: Array<string | undefined>) => ({ name: "Jane Doe", contact: {}, experience: [], education: ends.map(end => ({ school: "State U", end })) }) as Resume;
+  const go = (field: FormField, resume?: Resume, profile: Profile = p) => suggest(field, { answers: {}, files: {}, profile, resume })?.value;
+  assert.equal(go(f, r("May 2012")), "N/A");
+  assert.equal(go(f, r("2010", "2012")), "N/A");
+  assert.equal(go({ ...f, label: "If you graduated within the last 2 years, what was your GPA?" }, r("2012")), "N/A");
+  assert.equal(go(f, r("2010", "2099")), undefined, "the latest school end is recent");
+  assert.equal(go(f, r("Present")), undefined, "still in school");
+  assert.equal(go(f, r(undefined)), undefined, "end date unknown: the user answers");
+  assert.equal(go(f, undefined), undefined, "no resume: the user answers");
+  assert.equal(go(f, r(), { ...p, education: [{ school: "State U", endYear: 2012 }] }), "N/A", "the profile's education block counts too");
+  assert.equal(go({ ...f, label: "What is your undergraduate GPA?" }, r("2012")), undefined, "not conditional: never N/A");
 });

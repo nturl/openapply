@@ -1,5 +1,8 @@
 import { addEvent, getApplication, getJob, kvGetJson, kvSetJson, listApplications, listEvents, setApplication } from "./db.js";
 import { isLever } from "./apply/detect.js";
+import { packPath } from "./paths.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Application, ApplicationEvent, ApplicationStatus, Job, StoredFill } from "./types.js";
 
 export const STATUSES: ApplicationStatus[] = [
@@ -53,6 +56,8 @@ export function updateStatus(jobId: string, status: ApplicationStatus, note?: st
   if (!STATUSES.includes(status)) throw new Error(`Unknown status "${status}". Use one of: ${STATUSES.join(", ")}`);
   if (status === "approved") throw new Error(`Cannot approve ${jobId} by setting a status: use approve with the confirmation code shown for the fill.`);
   requireJob(jobId);
+  // A filled form without a saved pack cannot be re-filled or checked later (Review says "No pack"): draft the pack first, then fill from it.
+  if (status === "filled" && !existsSync(join(packPath(jobId), "pack.json"))) throw new Error(`No pack for ${jobId}: save the application pack first (save_application_pack), then fill from it.`);
   const prev = getApplication(jobId);
   const patch: Partial<Application> = { status };
   if (status === "submitted" && !prev?.submittedAt) patch.submittedAt = new Date().toISOString();
@@ -109,6 +114,28 @@ export function currentFill(jobId: string, app = getApplication(jobId)): StoredF
   return fill?.code === app.confirmationCode ? fill : undefined;
 }
 
+/** A channel name written one way everywhere: "linkedin" is "LinkedIn", "email" is "Email", "twitter" is "X". */
+export function channelLabel(channel: string): string {
+  const c = channel.trim().replace(/\blinkedin\b/gi, "LinkedIn");
+  if (/^(x|twitter)$/i.test(c)) return "X";
+  return c.replace(/^./, ch => ch.toUpperCase());
+}
+
+/** "1 answer(s)" is "1 answer", "2 warning(s)" is "2 warnings": the count before the word in the same clause decides. */
+const plurals = (s: string) => s.replace(/\b(\d+)([^,;:\d(]*?)(\w+)\(s\)/g, (_, n, mid, w) => `${n}${mid}${w}${n === "1" ? "" : "s"}`);
+
+/** Outreach event notes ("draft edited: linkedin to Ann at Acme") as a sentence; the company is shown beside it. */
+function describeOutreach(d: string): string {
+  const note = (ch: string) => { const c = channelLabel(ch); return /\b(note|message|email|dm)$/i.test(c) ? c : `${c} note`; };
+  let m = d.match(/^draft (edited|ready): (.+?) to (.+?)(?: at .+?)?(?: \(\d+ voice notes?\))?$/);
+  if (m) return `${note(m[2])} to ${m[3]} ${m[1] === "edited" ? "edited" : "drafted"}`;
+  m = d.match(/^(.+?) at .+?: (\w[\w ]*)$/);
+  if (m) return `${m[1]} ${m[2].replace(/_/g, " ")}`;
+  m = d.match(/^(?!follow-up)(\S+(?: connect note)?) to (.+?)(?: at .+)?$/i);
+  if (m) return `${note(m[1])} to ${m[2]} sent`;
+  return d.replace(/^./, c => c.toUpperCase());
+}
+
 /** A readable one-liner for an event; stored details may be JSON. */
 export function describeEvent(e: ApplicationEvent): string {
   const d = e.detail ?? "";
@@ -116,6 +143,17 @@ export function describeEvent(e: ApplicationEvent): string {
   if (e.kind === "status") return `Moved to ${d}`;
   if (e.kind === "note") return `Note: ${d}`;
   if (e.kind === "imported") return d;
+  if (e.kind === "outreach" && d) return describeOutreach(d);
+  if (e.kind === "draft") {
+    const m = d.match(/^Pack drafted \(base resume — needs tailored cut\?\)(?:: (.+?) resume)?$/);
+    if (m) return `Pack drafted on your ${m[1] ?? "base"} resume`;
+    if (d) return plurals(d);
+  }
+  if (e.kind === "pack") {
+    const m = d.match(/^(\d+) warning\(s\), resume /);
+    if (m) return `Pack saved, ${m[1] === "0" ? "no warnings" : plurals(`${m[1]} warning(s)`)}`;
+    if (d && !d.startsWith("{")) return plurals(d);
+  }
   let o: unknown;
   try { o = JSON.parse(d); } catch { return d ? `${label}: ${d}` : label; }
   if (!o || typeof o !== "object") return d ? `${label}: ${d}` : label;

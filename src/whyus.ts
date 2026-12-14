@@ -8,11 +8,14 @@ import { getApplication, listApplications } from "./db.js";
 import { getJobFull } from "./details.js";
 import { companyBrief } from "./intel.js";
 import { loadProfile, loadResume } from "./profile.js";
+import { proseNamesRule } from "./truth.js";
+import { VOICE_GUIDE_RULE, voiceGuide } from "./voice-guide.js";
 import { loadPack, packTodos, updatePack } from "./tailor.js";
 import { isWhyUs, whyUsQuestions, WHY_US_WORDS } from "./whyus-check.js";
 import type { ApplicationStatus } from "./types.js";
+import { TODO_RE } from "./todo.js";
 
-const TODO = /\btodo \([^()\n]{1,30}\)/i; // same marker as tailor.ts: any short owner
+const TODO = TODO_RE;
 const SENT = new Set<ApplicationStatus>(["submitted", "needs_human", "interview", "offer", "rejected", "withdrawn", "ghosted"]);
 /** Below this much posting text there is too little about the company to tie anything to honestly. */
 const THIN_POSTING = 300;
@@ -56,6 +59,7 @@ export async function whyUsBrief(jobId: string) {
   const questions = whyUsQuestions(pack.answers, job.company).map(q => ({ question: q, state: state(q), current: pack.answers[q] }));
   const cb = await companyBrief(jobId);
   const posting = job.description.trim();
+  const guide = voiceGuide();
   return {
     job: { id: job.id, company: job.company, title: job.title, location: job.location, url: job.url },
     questions,
@@ -68,15 +72,21 @@ export async function whyUsBrief(jobId: string) {
     evidence: evidenceBank(),
     avoid: loadProfile()?.avoidClaims ?? [],
     examples: sentExamples(jobId),
-    rules: RULES,
+    rules: [...RULES, proseNamesRule(loadProfile()?.avoidNamesInProse), guide && VOICE_GUIDE_RULE].filter((r): r is string => !!r),
+    ...(guide ? { voiceGuide: guide } : {}),
     note: questions.length ? undefined : "This pack has no why-us question; nothing to draft.",
   };
 }
 
-/** Why-us answers the user already sent (submitted or later), at most 2: the voice to match. */
+/** Offer first, then interview, then the rest. */
+const OUTCOME_RANK: Partial<Record<ApplicationStatus, number>> = { offer: 0, interview: 1 };
+const rank = (s: ApplicationStatus) => OUTCOME_RANK[s] ?? 2;
+
+/** Why-us answers the user already sent (submitted or later), at most 2: the voice to match. Ones that got an offer or interview first, newest first within each. */
 function sentExamples(jobId: string): Array<{ company: string; question: string; answer: string }> {
   const out: Array<{ company: string; question: string; answer: string }> = [];
-  for (const a of listApplications([...SENT])) {
+  const apps = listApplications([...SENT]).sort((x, y) => rank(x.status) - rank(y.status) || y.updatedAt.localeCompare(x.updatedAt));
+  for (const a of apps) {
     if (a.jobId === jobId || out.length >= 2) continue;
     const pack = loadPack(a.jobId);
     for (const q of whyUsQuestions(pack?.answers, a.job?.company)) {

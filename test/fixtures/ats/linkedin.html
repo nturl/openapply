@@ -1,0 +1,89 @@
+<!doctype html>
+<html><head><title>Solutions Engineer | Acme | LinkedIn</title>
+<style>dialog{width:600px} .err{color:#b00}</style></head>
+<body>
+<!-- Shape of LinkedIn's Easy Apply as seen live on 2026-12-09: hashed classes, <dialog open data-testid="dialog">,
+     per-question wrappers [componentkey^="easyApplyFieldFocus"], radios labelled by aria-label with the option text in a sibling <p>,
+     resume picker radios named after the file, an "Upload resume" button that adds the file input on click. -->
+<main><h2>Solutions Engineer</h2><p>Acme · New York, NY</p>
+<button class="x1" aria-label="Easy Apply to this job" id="ea">Easy Apply</button></main>
+<script>
+const state = { step: 0, sent: false };
+const steps = [
+  () => `
+    <div componentkey="easyApplyFieldFocus_p1_a"><label for="fn">First name*</label><input id="fn" required type="text" value="Test"></div>
+    <div componentkey="easyApplyFieldFocus_p1_b"><label for="ln">Last name*</label><input id="ln" required type="text" value=""></div>
+    <div componentkey="easyApplyFieldFocus_p1_c"><label for="cc">Phone country code*</label>
+      <select id="cc" required><option value="">Select an option</option><option value="us" selected>United States (+1)</option><option value="ca">Canada (+1)</option></select></div>
+    <div componentkey="easyApplyFieldFocus_p1_d"><label for="ph">Mobile phone number*</label><input id="ph" required type="tel" value=""></div>
+    <div componentkey="easyApplyFieldFocus_p1_e"><label for="em">Email address*</label>
+      <select id="em" required><option value="">Select an option</option><option value="1">old@example.com</option><option value="2">test@example.com</option></select></div>
+    <div><input type="checkbox" id="top" aria-label="Mark job as a top choice"><label for="top">Mark job as a top choice</label></div>`,
+  () => `
+    <p>Resume</p><fieldset role="radiogroup">
+      <div><input type="radio" name="rg-res" id="r1" aria-label="Old_Resume.pdf" checked><label for="r1"></label><p>Old_Resume.pdf</p></div>
+    </fieldset>
+    <button type="button" id="up">Upload resume</button>
+    <button type="button" id="upc">Upload cover letter</button>
+    <div id="uploaded"></div>`,
+  () => `
+    <div componentkey="easyApplyFieldFocus_p3_a"><div><input id="li" aria-label="LinkedIn Profile" type="text" value=""></div></div>
+    <div componentkey="easyApplyFieldFocus_p3_b"><div><input required id="sal" aria-label="What is your desired salary?" type="text" value=""></div></div>
+    <div componentkey="easyApplyFieldFocus_p3_c"><p>Are you legally authorized to work in the United States?*</p>
+      <fieldset role="radiogroup" aria-describedby="error-message-auth">
+        <div><div><input id="a1" aria-label="Are you legally authorized to work in the United States?" type="radio" name="rg-auth"><label for="a1"></label></div><div><p>Yes</p></div></div>
+        <div><div><input id="a2" aria-label="Are you legally authorized to work in the United States?" type="radio" name="rg-auth"><label for="a2"></label></div><div><p>No</p></div></div>
+      </fieldset></div>
+    <div componentkey="easyApplyFieldFocus_p3_d"><p>Will you now or in the future require employer sponsorship for employment visa status?*</p>
+      <fieldset role="radiogroup">
+        <div><div><input id="s1" aria-label="Will you now or in the future require employer sponsorship for employment visa status?" type="radio" name="rg-sp"><label for="s1"></label></div><div><p>Yes</p></div></div>
+        <div><div><input id="s2" aria-label="Will you now or in the future require employer sponsorship for employment visa status?" type="radio" name="rg-sp"><label for="s2"></label></div><div><p>No</p></div></div>
+      </fieldset></div>`,
+  () => `<h3>Review your application</h3><p>Check everything before you submit.</p>
+    <div><input type="checkbox" id="fol" checked><label for="fol">Follow Acme to stay up to date with their page.</label></div>`,
+];
+const kept = {};
+function keep() { document.querySelectorAll("dialog input, dialog select").forEach(e => { if (e.id) kept[e.id] = e.type === "radio" || e.type === "checkbox" ? e.checked : e.value; }); }
+function restore() { for (const [id, v] of Object.entries(kept)) { const e = document.getElementById(id); if (!e) continue; if (e.type === "radio" || e.type === "checkbox") e.checked = v; else e.value = v; } }
+function render() {
+  document.querySelector("dialog")?.remove();
+  const last = state.step === steps.length - 1;
+  const d = document.createElement("dialog");
+  d.setAttribute("data-testid", "dialog");
+  d.innerHTML = `<header id="dialog-header"><h2>Apply to Acme</h2></header>
+    <button aria-label="Dismiss" type="button" id="dismiss">x</button>
+    <div role="progressbar" aria-valuenow="${Math.round(100 * state.step / (steps.length - 1))}"></div>
+    <div id="body">${state.sent ? "<h3>Your application was sent to Acme!</h3>" : steps[state.step]()}</div>
+    <div id="errs"></div>
+    <footer>${state.sent ? '<button type="button" id="done">Done</button>' : `
+      ${state.step ? '<button type="button" id="back">Back</button>' : ""}
+      <button type="button" id="go">${last ? "Submit application" : state.step === steps.length - 2 ? "Review" : "Next"}</button>`}</footer>`;
+  document.body.appendChild(d);
+  d.show();
+  restore();
+  const up = d.querySelector("#up");
+  if (up) up.onclick = () => {
+    const f = document.createElement("input"); f.type = "file"; f.style.display = "none";
+    f.onchange = () => { document.getElementById("uploaded").textContent = "Uploaded " + f.files[0].name; window.__uploaded = f.files[0].name; document.getElementById("r1").checked = false; };
+    d.appendChild(f); f.click();
+  };
+  const upc = d.querySelector("#upc");
+  if (upc) upc.onclick = () => { const f = document.createElement("input"); f.type = "file"; f.style.display = "none"; f.onchange = () => { window.__cover = f.files[0].name; }; d.appendChild(f); f.click(); };
+  const go = d.querySelector("#go");
+  if (go) go.onclick = () => {
+    if (last) { window.__submitClicked = true; state.sent = true; return render(); }
+    const missing = [...d.querySelectorAll("[required]")].filter(e => !e.value);
+    for (const g of new Set([...d.querySelectorAll("fieldset[role=radiogroup]")].filter(fs => /\*/.test(fs.previousElementSibling?.textContent || "")))) {
+      if (![...g.querySelectorAll("input")].some(i => i.checked)) missing.push(g);
+    }
+    if (state.step === 1 && !window.__uploaded && !document.getElementById("r1")?.checked) missing.push(up);
+    if (missing.length) { d.querySelector("#errs").innerHTML = '<div role="alert">Please enter a valid answer</div>'; return; }
+    keep(); state.step++; window.__steps = (window.__steps || 0) + 1;
+    setTimeout(render, 150);
+  };
+  const back = d.querySelector("#back");
+  if (back) back.onclick = () => { keep(); state.step--; render(); };
+}
+document.getElementById("ea").onclick = render;
+</script>
+</body></html>

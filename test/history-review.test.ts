@@ -31,14 +31,14 @@ test("a role withdrawn before it was submitted is not an application, so a twin 
 });
 
 test("a record with its own URL that matches no posting gets its own stub; the live posting is left alone", () => {
-  db.upsertJobs([job("g:soylent:new", "Soylent", "Forward Deployed Engineer")]);
-  track.saveJob("g:soylent:new");
-  track.updateStatus("g:soylent:new", "drafted");
-  const r = importHistory([{ company: "Soylent", title: "Forward Deployed Engineer", appliedAt: "2026-08-01", status: "submitted", url: "https://old.example/soylent-fde" }]);
+  db.upsertJobs([job("g:lio:new", "Lio", "Forward Deployed Engineer")]);
+  track.saveJob("g:lio:new");
+  track.updateStatus("g:lio:new", "drafted");
+  const r = importHistory([{ company: "Lio", title: "Forward Deployed Engineer", appliedAt: "2026-08-01", status: "submitted", url: "https://old.example/lio-fde" }]);
   assert.deepEqual(r, { created: 1, attached: 0, unchanged: 0 });
-  assert.equal(appOf("g:soylent:new").status, "drafted");
+  assert.equal(appOf("g:lio:new").status, "drafted");
   // and the guard now has something to warn about
-  assert.throws(() => prior.assertNotDuplicate("g:soylent:new"), prior.DuplicateApplicationError);
+  assert.throws(() => prior.assertNotDuplicate("g:lio:new"), prior.DuplicateApplicationError);
 });
 
 test("titles that differ in a parenthetical qualifier are different roles; a location in parentheses is not", () => {
@@ -50,12 +50,12 @@ test("titles that differ in a parenthetical qualifier are different roles; a loc
 test("import only attaches by URL or by the same title; a merely similar title gets its own stub", () => {
   db.upsertJobs([
     job("greenhouse:cb:1", "Coinbase", "Product Manager II, Growth - Notifications"),
-    job("greenhouse:cr:1", "Wayne", "Customer Engineer, APAC"),
-    job("greenhouse:cr:2", "Wayne", "Customer Engineer"),
+    job("greenhouse:cr:1", "Cresta", "Customer Engineer, APAC"),
+    job("greenhouse:cr:2", "Cresta", "Customer Engineer"),
   ]);
   const r = importHistory([
     { company: "Coinbase", title: "Product Manager II, Growth Activation", appliedAt: "2026-08-02", status: "ghosted" },
-    { company: "Wayne", title: "Customer Engineer", appliedAt: "2026-08-23", status: "submitted" },
+    { company: "Cresta", title: "Customer Engineer", appliedAt: "2026-08-23", status: "submitted" },
   ]);
   assert.deepEqual(r, { created: 1, attached: 1, unchanged: 0 });
   assert.equal(db.getApplication("greenhouse:cb:1"), undefined);

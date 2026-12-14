@@ -12,7 +12,7 @@ import type { Profile } from "../src/types.js";
 const base: Profile = { firstName: "A", lastName: "B", email: "a@b.c" };
 const tracks: Profile = {
   ...base,
-  resumePdf: "/r/default.pdf",
+  resumePdf: "/r/tenex.pdf",
   defaultResume: "product",
   resumes: {
     product: { pdf: "/r/product.pdf", useFor: ["forward deployed", "fde", "product engineer"] },
@@ -52,13 +52,13 @@ test("pickResume: word boundaries, so encryption and cryptography never pick cry
 });
 
 test("pickResume: no tracks falls back to profile.resumePdf, unchanged behaviour", () => {
-  const r = pickResume({ ...base, resumePdf: "/r/default.pdf" }, job("Protocol Engineer, DeFi"))!;
-  assert.equal(r.pdf, "/r/default.pdf");
+  const r = pickResume({ ...base, resumePdf: "/r/tenex.pdf" }, job("Protocol Engineer, DeFi"))!;
+  assert.equal(r.pdf, "/r/tenex.pdf");
   assert.equal(r.track, "base");
   assert.match(r.reason, /resumePdf/);
   // tracks without a default and no hit: still profile.resumePdf
   const noDefault = { ...tracks, defaultResume: undefined };
-  assert.equal(pickResume(noDefault, job("Account Executive"))!.pdf, "/r/default.pdf");
+  assert.equal(pickResume(noDefault, job("Account Executive"))!.pdf, "/r/tenex.pdf");
   assert.equal(pickResume(base, job("Anything")), undefined, "nothing set: no pick");
 });
 

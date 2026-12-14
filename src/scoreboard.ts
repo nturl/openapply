@@ -1,5 +1,5 @@
 import { getDb } from "./db.js";
-import { dueFollowUps, listOutreach, type DueFollowUp } from "./outreach.js";
+import { dueFollowUps, isWarm, listOutreach, nextNudge, onHold, type DueFollowUp } from "./outreach.js";
 import { companyKeys } from "./prior.js";
 import { loadStrategy, type StrategyConfig } from "./strategy.js";
 import type { ApplicationStatus, Outreach } from "./types.js";
@@ -84,10 +84,8 @@ function atCompany(name: string): (other: string) => boolean {
   return other => companyKeys(other).some(k => keys.has(k));
 }
 const personKey = (p: string) => p.trim().toLowerCase().replace(/\s+/g, " ");
-/** A row whose notes say HOLD (in capitals): a parked draft, never named as the next send. */
-const onHold = (o: Outreach) => /\bHOLD\b/.test(o.notes ?? "");
 
-const SENT_STATUSES: Outreach["status"][] = ["sent", "replied", "meeting", "no_reply"];
+const SENT_STATUSES: Outreach["status"][] = ["sent", "accepted", "replied", "meeting", "no_reply"];
 
 /** The "<channel> to <person>" event written when a row was logged sent or marked sent, matched on the exact person. */
 function isSendEvent(e: ScoreEvent, jobId: string, channel: string, person: string): boolean {
@@ -126,6 +124,10 @@ const SAME_SEND_MS = 5000;
 const POST_SUBMIT: ApplicationStatus[] = ["submitted", "interview", "offer", "rejected", "ghosted"];
 const ORDER: ApplicationStatus[] = ["saved", "drafted", "filled", "approved", "needs_human", "withdrawn", "submitted", "ghosted", "rejected", "interview", "offer"];
 const wentIn = (a: ScoreApplication) => !!a.submittedAt || POST_SUBMIT.includes(a.status);
+/** Application states before it goes in (outreach.ts PRE_SUBMIT): a draft about one waits for the submit. */
+const PRE_SUBMIT: ApplicationStatus[] = ["saved", "drafted", "filled", "approved", "needs_human"];
+/** Application states that end it: a lead company with only these is closed. */
+const CLOSED: ApplicationStatus[] = ["rejected", "withdrawn", "ghosted"];
 
 const CONVERSATION = /interview|screen/i;
 /** Scheduled mentions this many days apart or less are the same conversation (invite, confirmation, reminder, a small move). */
@@ -294,8 +296,13 @@ export interface WeekRow {
   start: string;
   end: string;
   current: boolean;
-  /** People asked for the first time since the start, in this week (each person counts once, in the week first asked). */
+  /**
+   * Warm asks: people first asked through an introduction, a referral or an in-person meeting (outreach.isWarm), in
+   * this week. Each person counts once, in the week first asked. A cold note to someone at the company is not one.
+   */
   warmAsks: number;
+  /** Cold notes: people first written to with no introduction (LinkedIn, email, X), in this week. No target. */
+  notes: number;
   applications: number;
   /** First conversations dated in this week, held or booked. */
   firstConversations: number;
@@ -313,9 +320,13 @@ export interface WeekRow {
 }
 
 export interface PersonFlag {
+  /** The most urgent of the company's applications in this state (see jobIds). */
   jobId: string;
   company: string;
   title: string;
+  /** Every application at the company in this state: one row per company, so one person or one drop covers them all. */
+  jobIds: string[];
+  titles: string[];
   submittedAt: string;
   hoursElapsed: number;
   /** due: still inside the window; overdue: window passed, nobody contacted; sent_late: a note went out after the window. */
@@ -323,6 +334,8 @@ export interface PersonFlag {
   hoursLeft?: number;
   /** An unsent draft to someone at the company, ready to go (never one marked HOLD). */
   draft?: { id: number; person: string; channel: string };
+  /** With no ready draft: a draft held until its own application (another role here) is submitted, as Outreach holds it. */
+  heldDraft?: { id: number; person: string; title: string };
   sentLate?: { person: string; sentAt: string };
 }
 
@@ -330,6 +343,8 @@ export interface CompanyStatus {
   company: string;
   seat: string;
   path?: string;
+  /** The user's own note on the path, from strategy.json. */
+  pathNote?: string;
   firstMove?: string;
   applied: boolean;
   appliedAt?: string;
@@ -338,6 +353,8 @@ export interface CompanyStatus {
   applicationTitle?: string;
   /** An interview or offer is open: the applied and asked chips give way to "In process". */
   inProcess: boolean;
+  /** Every application here was rejected, withdrawn or ghosted: no next action, and its slot among the five is open. */
+  closed: boolean;
   asked: boolean;
   personNamed?: { id: number; person: string; role?: string; sent: boolean; onHold: boolean };
   lastTouch?: string;
@@ -358,6 +375,8 @@ export interface Scoreboard {
   personFlags: PersonFlag[];
   followUpsDue: Array<{ id: number; person: string; role?: string; company: string; channel: string; daysSinceTouch: number; followUps: number; dueSince: string; suggestion: string; notes?: string }>;
   companies: CompanyStatus[];
+  /** Lead companies that closed (see CompanyStatus.closed): slots open for a new one. */
+  slotsOpen: number;
   bench: string[];
   upcoming: Conversation[];
   liveProcesses: Array<{ jobId: string; company: string; title: string; status: ApplicationStatus; lastActivity: string }>;
@@ -365,7 +384,7 @@ export interface Scoreboard {
    * Cumulative from the start to the gate date (or today, if sooner). First conversations count only held ones; past
    * a first screen only by round marker; possibleRounds are unmarked later conversations (a hint, not a count).
    */
-  totals: { warmAsks: number; applications: number; firstConversations: number; pastFirstScreen: number; possibleRounds: number };
+  totals: { warmAsks: number; notes: number; applications: number; firstConversations: number; pastFirstScreen: number; possibleRounds: number };
   gate: {
     date: string;
     daysLeft: number;
@@ -378,7 +397,42 @@ export interface Scoreboard {
     progress: Record<"firstConversations" | "pastFirstScreen" | "warmAsks" | "applications", { actual: number; target: number }>;
   };
   milestones: Array<{ date: string; title: string; doneMeans: string; gate: boolean; daysLeft: number; state: "past" | "today" | "ahead" }>;
+  /** What came back, all time: see Outcomes. */
+  outcomes: Outcomes;
+  /** Every warm touch on record (see outreach.isWarm), newest first: what the warm numbers are counted from. */
+  warmTouches: Array<{ id: number; company: string; person: string; channel: string; date: string; status: Outreach["status"]; notes?: string }>;
   warnings: string[];
+}
+
+/** One group of applications that went in, and what came back from them. */
+export interface OutcomeGroup {
+  applications: number;
+  /** Heard back at all: an interview, an offer or a rejection (an auto-acknowledgement is not an answer). */
+  answered: number;
+  /** Reached a conversation: interview or offer status, or any interview or screen on record (a later rejection included). */
+  interviews: number;
+}
+
+/**
+ * What came back from every application that went in, history included, in three lanes:
+ * - warm: companies where someone vouched or the user met a person (an intro, referral or in-person touch on record,
+ *   see outreach.isWarm). Counted by company, not by application, since one introduction covers every role there; a
+ *   company with a warm touch and no application counts too. It reached a conversation when any application there
+ *   did, or when the warm touch itself is marked meeting.
+ * - note: applications at other companies where a cold note to someone there went out (outreachSent) on or before
+ *   48 hours after the application.
+ * - cold: every other application.
+ * The top-level counts are applications only, so note + cold plus the applications at warm companies add up to them.
+ */
+export interface Outcomes extends OutcomeGroup {
+  /** Applications that went in, by their current status. */
+  byStatus: Partial<Record<ApplicationStatus, number>>;
+  /** Still waiting: submitted, no answer and not ghosted yet. */
+  waiting: number;
+  /** By company: `applications` is the number of companies with a warm touch. */
+  warm: OutcomeGroup;
+  note: OutcomeGroup;
+  cold: OutcomeGroup;
 }
 
 const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -398,16 +452,20 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
   const convos = allConvos.filter(c => c.date >= cfg.start);
   const credits = roundCredits(input.applications, input.events, tz);
 
-  // each person counts once, in the week they were first asked since the start
-  const firstAsk = new Map<string, string>();
-  for (const o of sentRows) {
-    const d = localDate(o.sentAt, tz);
-    if (!d || d < cfg.start) continue;
-    const k = personKey(o.person);
-    const seen = firstAsk.get(k);
-    if (!seen || d < seen) firstAsk.set(k, d);
-  }
-  const askDays = [...firstAsk.values()];
+  // each person counts once, in the week they were first asked since the start; warm asks and cold notes apart
+  const firstDays = (rows: Outreach[]) => {
+    const first = new Map<string, string>();
+    for (const o of rows) {
+      const d = localDate(o.sentAt, tz);
+      if (!d || d < cfg.start) continue;
+      const k = personKey(o.person);
+      const seen = first.get(k);
+      if (!seen || d < seen) first.set(k, d);
+    }
+    return [...first.values()];
+  };
+  const askDays = firstDays(sentRows.filter(isWarm));
+  const noteDays = firstDays(sentRows.filter(o => !isWarm(o)));
   const submitDays = input.applications.filter(wentIn).map(a => localDate(a.submittedAt, tz)).filter((d): d is string => !!d);
 
   // the week-1 rule (STRATEGY.md section 4): fewer than N of the lead companies in by the end of week 1 halves every
@@ -445,6 +503,7 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
     const row: WeekRow = {
       week: w + 1, start, end, current: w === thisWeek,
       warmAsks: askDays.filter(inWeek).length,
+      notes: noteDays.filter(inWeek).length,
       applications: submitDays.filter(inWeek).length,
       firstConversations: firsts.length,
       firstConversationsBooked: firsts.filter(c => c.scheduled && c.date > today).length,
@@ -464,6 +523,7 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
   const personFlags: PersonFlag[] = [];
   for (const a of input.applications) {
     if (a.status !== "submitted" || !a.submittedAt) continue;
+    if (input.events.some(e => e.jobId === a.jobId && e.kind === "nudge_dropped")) continue; // dropped from the dashboard
     const day = localDate(a.submittedAt, tz);
     let sub = instant(a.submittedAt, tz);
     if (!day || sub === undefined) continue;
@@ -482,25 +542,41 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
       .sort((x, y) => x.at - y.at);
     if (sent.some(s => s.at <= sub + windowMs)) continue;
     const hoursElapsed = Math.max(0, Math.floor((nowMs - sub) / HOUR));
-    const draft = input.outreach.filter(o => o.status === "draft" && same(o.company) && !onHold(o)).sort((x, y) => y.lastTouchAt.localeCompare(x.lastTouchAt))[0];
+    const appOf = (o: Outreach) => (o.jobId ? input.applications.find(x => x.jobId === o.jobId) : undefined);
+    const waits = (o: Outreach) => PRE_SUBMIT.includes(appOf(o)?.status as ApplicationStatus);
+    const drafts = input.outreach.filter(o => o.status === "draft" && same(o.company) && !onHold(o)).sort((x, y) => y.lastTouchAt.localeCompare(x.lastTouchAt));
+    const draft = drafts.find(o => !waits(o));
+    const held = draft ? undefined : drafts.find(waits);
     const flag: PersonFlag = {
-      jobId: a.jobId, company: a.company, title: a.title, submittedAt: a.submittedAt, hoursElapsed,
+      jobId: a.jobId, company: a.company, title: a.title, jobIds: [a.jobId], titles: [a.title], submittedAt: a.submittedAt, hoursElapsed,
       state: sent.length ? "sent_late" : nowMs - sub < windowMs ? "due" : "overdue",
     };
     if (flag.state === "due") flag.hoursLeft = Math.max(0, Math.ceil((sub + windowMs - nowMs) / HOUR));
     if (sent.length) flag.sentLate = { person: sent[0].o.person, sentAt: sent[0].o.sentAt };
     else if (draft) flag.draft = { id: draft.id, person: draft.person, channel: draft.channel };
+    else if (held) flag.heldDraft = { id: held.id, person: held.person, title: appOf(held)!.title };
     personFlags.push(flag);
   }
   const FLAG_ORDER = ["due", "overdue", "sent_late"];
   personFlags.sort((x, y) => FLAG_ORDER.indexOf(x.state) - FLAG_ORDER.indexOf(y.state) || (x.hoursLeft ?? 0) - (y.hoursLeft ?? 0) || y.hoursElapsed - x.hoursElapsed);
+  // one row per company and state: the most urgent application leads, the others ride along
+  for (let i = 0; i < personFlags.length; i++) {
+    const same = atCompany(personFlags[i].company);
+    for (let j = personFlags.length - 1; j > i; j--) {
+      const f = personFlags[j];
+      if (f.state !== personFlags[i].state || !same(f.company)) continue;
+      personFlags[i].jobIds.splice(1, 0, ...f.jobIds);
+      personFlags[i].titles.splice(1, 0, ...f.titles);
+      personFlags.splice(j, 1);
+    }
+  }
 
   // ---- day-7 follow-ups ----
   const noChase = cfg.companies.filter(c => c.noChase).map(c => atCompany(c.company));
   const followUpsDue = input.followUps.filter(f => f.kind === "follow_up" && !noChase.some(same => same(f.company))).map(f => ({
     id: f.id, person: f.person, role: f.role, company: f.company, channel: f.channel,
     daysSinceTouch: f.daysSinceTouch, followUps: f.followUps,
-    dueSince: addDays(localDate(f.lastTouchAt, tz) ?? today, cfg.followUpDays), suggestion: f.suggestion,
+    dueSince: (f.dueAt && localDate(f.dueAt, tz)) ?? addDays(localDate(f.lastTouchAt, tz) ?? today, cfg.nudgeDays[Math.min(f.followUps, cfg.nudgeDays.length - 1)]), suggestion: f.suggestion,
     ...(f.notes ? { notes: f.notes } : {}),
   }));
 
@@ -531,19 +607,21 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
     const appliedAt = going.map(a => a.submittedAt).filter((t): t is string => !!t).sort()[0];
     const live = apps.some(a => a.status === "interview" || a.status === "offer");
     const lastTouch = touches[0]?.t;
+    const closed = apps.length > 0 && apps.every(a => CLOSED.includes(a.status)) && !next;
     let nextAction: string;
-    if (next) nextAction = `Prepare for the conversation on ${next.date}.`;
+    if (closed) nextAction = "";
+    else if (next) nextAction = `Prepare for the conversation on ${next.date}.`;
     else if (live) nextAction = "Follow up on the last conversation.";
     else if (!sent.length && !going.length) nextAction = c.firstMove ?? (ready[0] ? `Send the note to ${ready[0].person}, then apply.` : "Name a person, then apply.");
     else if (going.length && !sent.length) nextAction = ready[0] ? `Send the note to ${ready[0].person} (48-hour rule).`
       : drafts[0] ? `The draft to ${drafts[0].person} is on hold: clear it or name another person (48-hour rule).`
       : "Name a person and send a note (48-hour rule).";
     else if (sent.length && !going.length) nextAction = furthest?.status === "drafted" ? "Apply: the pack is drafted." : "Apply.";
-    else nextAction = c.noChase ? "Wait for a reply (no chase)." : `Wait for a reply; follow up on ${addDays(localDate(sent[0].lastTouchAt, tz) ?? today, cfg.followUpDays)} if quiet.`;
+    else nextAction = c.noChase ? "Wait for a reply (no chase)." : `Wait for a reply; ${nudgeLine(sent[0], cfg.nudgeDays, tz, today)}`;
     return {
-      company: c.company, seat: c.seat, path: c.path, firstMove: c.firstMove,
+      company: c.company, seat: c.seat, path: c.path, pathNote: c.pathNote, firstMove: c.firstMove,
       applied: going.length > 0, appliedAt, applicationStatus: furthest?.status, applicationTitle: furthest?.title,
-      inProcess: live,
+      inProcess: live, closed,
       asked: sent.length > 0,
       personNamed: named ? { id: named.id, person: named.person, role: named.role, sent: sent.includes(named), onHold: !sent.includes(named) && onHold(named) } : undefined,
       lastTouch, nextConversation: next?.date, nextAction,
@@ -560,6 +638,7 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
   const counted = (d?: string) => !!d && d >= cfg.start && d <= countTo;
   const totals = {
     warmAsks: askDays.filter(counted).length,
+    notes: noteDays.filter(counted).length,
     applications: submitDays.filter(counted).length,
     firstConversations: convos.filter(c => c.first && counted(c.date)).length,
     pastFirstScreen: new Set(credits.filter(r => counted(r.logged)).map(r => r.jobId)).size,
@@ -585,11 +664,58 @@ export function computeScoreboard(input: ScoreboardInput, cfg: StrategyConfig, n
       state: (daysLeft < 0 ? "past" : daysLeft === 0 ? "today" : "ahead") as "past" | "today" | "ahead" };
   });
 
+  const outcomes = computeOutcomes(input, sentRows, allConvos, tz, windowMs);
+  const warmTouches = sentRows.filter(isWarm).sort((x, y) => y.sentAt.localeCompare(x.sentAt)).map(o => ({
+    id: o.id, company: o.company, person: o.person, channel: o.channel, date: localDate(o.sentAt, tz) ?? o.sentAt.slice(0, 10), status: o.status,
+    ...(o.notes ? { notes: o.notes } : {}),
+  }));
+
   return {
     today, generatedAt: now.toISOString(), timeZone: tz, leadLane: cfg.leadLane, source: cfg.source,
-    week: weeks[weeks.length - 1], weeks, halving, personFlags, followUpsDue, companies, bench: cfg.bench.map(b => b.company), upcoming,
-    liveProcesses, totals, gate, milestones, warnings: [],
+    week: weeks[weeks.length - 1], weeks, halving, personFlags, followUpsDue, companies, slotsOpen: companies.filter(c => c.closed).length, bench: cfg.bench.map(b => b.company), upcoming,
+    liveProcesses, totals, gate, milestones, outcomes, warmTouches, warnings: [],
   };
+}
+
+// ---- outcomes ----
+
+function computeOutcomes(input: ScoreboardInput, sentRows: Outreach[], convos: Conversation[], tz: string, windowMs: number): Outcomes {
+  const talked = new Set(convos.map(c => c.jobId));
+  const went = input.applications.filter(wentIn);
+  const group = (apps: ScoreApplication[]): OutcomeGroup => {
+    const interviews = apps.filter(a => a.status === "interview" || a.status === "offer" || talked.has(a.jobId)).length;
+    return {
+      applications: apps.length,
+      interviews,
+      answered: apps.filter(a => a.status === "interview" || a.status === "offer" || a.status === "rejected" || talked.has(a.jobId)).length,
+    };
+  };
+  // warm, by company: one introduction covers every role there
+  const warmCos: Array<{ same: (name: string) => boolean; rows: Outreach[] }> = [];
+  for (const o of sentRows.filter(isWarm)) {
+    const co = warmCos.find(c => c.same(o.company));
+    if (co) co.rows.push(o); else warmCos.push({ same: atCompany(o.company), rows: [o] });
+  }
+  const atWarm = (a: ScoreApplication) => warmCos.some(c => c.same(a.company));
+  const warm: OutcomeGroup = { applications: warmCos.length, interviews: 0, answered: 0 };
+  for (const c of warmCos) {
+    const g = group(went.filter(a => c.same(a.company)));
+    const met = c.rows.some(o => o.status === "meeting");
+    if (g.interviews > 0 || met) warm.interviews++;
+    if (g.answered > 0 || met || c.rows.some(o => o.status === "replied")) warm.answered++;
+  }
+  const sends = sentRows.filter(o => !isWarm(o)).map(o => ({ same: atCompany(o.company), at: instant(o.sentAt, tz) }));
+  const hasNote = (a: ScoreApplication) => {
+    const sub = instant(a.submittedAt, tz);
+    return sends.some(s => s.same(a.company) && (sub === undefined || s.at === undefined || s.at <= sub + windowMs));
+  };
+  const rest = went.filter(a => !atWarm(a));
+  const note = rest.filter(hasNote);
+  const cold = rest.filter(a => !note.includes(a));
+  const byStatus: Partial<Record<ApplicationStatus, number>> = {};
+  for (const a of went) byStatus[a.status] = (byStatus[a.status] ?? 0) + 1;
+  const all = group(went);
+  return { ...all, byStatus, waiting: went.filter(a => a.status === "submitted" && !talked.has(a.jobId)).length, warm, note: group(note), cold: group(cold) };
 }
 
 // ---- DB ----
@@ -614,13 +740,21 @@ export function loadScoreboardInput(cfg: StrategyConfig): ScoreboardInput {
   return {
     applications, events,
     outreach: listOutreach(),
-    followUps: dueFollowUps({ days: cfg.followUpDays, readOnly: true }),
+    followUps: dueFollowUps({ gaps: cfg.nudgeDays, readOnly: true }),
   };
+}
+
+/** When the next nudge goes, on the sequence: "nudge 2 of 3 on 2026-12-20 if quiet." */
+function nudgeLine(o: Outreach, gaps: number[], tz: string, today: string): string {
+  const next = nextNudge(o, gaps);
+  const day = next && localDate(next.dueAt, tz);
+  if (!next || !day) return `follow up on ${addDays(localDate(o.lastTouchAt, tz) ?? today, gaps[0])} if quiet.`;
+  return next.step === "close" ? `close as no reply on ${day} if quiet.` : `nudge ${next.step} of ${next.of} on ${day} if quiet.`;
 }
 
 /** The whole scoreboard from the data dir: strategy.json (built-in defaults when there is none) plus the DB. Writes nothing. */
 export function strategyScoreboard(now: Date = new Date()): Scoreboard & { configPath: string; configExists: boolean } {
-  const { config, path, exists, warnings } = loadStrategy();
+  const { config, path, exists, warnings } = loadStrategy(now);
   const sb = computeScoreboard(loadScoreboardInput(config), config, now);
   sb.warnings.push(...warnings);
   return { ...sb, configPath: path, configExists: exists };
@@ -635,26 +769,32 @@ export function scoreboardText(sb: Scoreboard): string {
   const mark = (a: number, t: number) => `${a}/${t}${a >= t ? "" : "  (under)"}`;
   const lines = [
     `Scoreboard, ${sb.today} (week ${w.week}: ${w.start} to ${w.end})${w.halved ? `  targets halved: ${sb.halving.submittedByWeek1} of the lead companies in by the end of week 1 (needed ${sb.halving.threshold})` : ""}`,
-    `  warm asks sent       ${mark(w.warmAsks, w.targets.warmAsks)}`,
+    `  warm asks sent       ${mark(w.warmAsks, w.targets.warmAsks)}  (introductions, referrals, in person)`,
+    `  cold notes sent      ${w.notes}`,
     `  applications sent    ${mark(w.applications, w.targets.applications)}`,
     `  first conversations  ${w.firstConversations}${w.firstConversationsBooked ? ` (${w.firstConversationsBooked} booked, not held yet)` : ""}`,
     `  rounds passed        ${w.roundsPassed}${w.possibleRounds ? `  (${w.possibleRounds} possible next round${w.possibleRounds === 1 ? "" : "s"} not logged)` : ""}`,
     `  ${ROUND_HINT}`,
     "",
     `48-hour rule (${sb.personFlags.length} flagged)`,
-    ...sb.personFlags.map(f => `  ${f.state.padEnd(9)} ${f.company} · ${f.title}  ${f.hoursElapsed}h since submit${f.hoursLeft !== undefined ? `, ${f.hoursLeft}h left` : ""}${f.draft ? `; draft to ${f.draft.person} ready` : ""}${f.sentLate ? `; ${f.sentLate.person} contacted late` : ""}`),
+    ...sb.personFlags.map(f => `  ${f.state.padEnd(9)} ${f.company} · ${f.titles.join(", ")}  ${f.hoursElapsed}h since submit${f.hoursLeft !== undefined ? `, ${f.hoursLeft}h left` : ""}${f.draft ? `; draft to ${f.draft.person} ready` : ""}${f.sentLate ? `; ${f.sentLate.person} contacted late` : ""}`),
     "",
     `Follow-ups due (${sb.followUpsDue.length})`,
     ...sb.followUpsDue.map(f => `  ${f.person} at ${f.company}, ${f.daysSinceTouch} days quiet`),
     "",
     `Lead companies (${sb.companies.length})`,
-    ...sb.companies.map(c => `  ${c.company.padEnd(8)} applied ${c.applied ? "yes" : "no "}  asked ${c.asked ? "yes" : "no "}  person ${c.personNamed ? `${c.personNamed.person}${c.personNamed.sent ? "" : c.personNamed.onHold ? " (draft, on hold)" : " (draft)"}` : "none"}  last touch ${c.lastTouch ? localDate(c.lastTouch, sb.timeZone) : "none"}\n           next: ${c.nextAction}`),
+    ...sb.companies.map(c => `  ${c.company.padEnd(8)} applied ${c.applied ? "yes" : "no "}  asked ${c.asked ? "yes" : "no "}  person ${c.personNamed ? `${c.personNamed.person}${c.personNamed.sent ? "" : c.personNamed.onHold ? " (draft, on hold)" : " (draft)"}` : "none"}  last touch ${c.lastTouch ? localDate(c.lastTouch, sb.timeZone) : "none"}\n           ${c.closed ? `closed: ${c.applicationStatus}` : `next: ${c.nextAction}`}`),
     "",
     `Gate ${sb.gate.date}: ${sb.gate.liveProcesses} live process${sb.gate.liveProcesses === 1 ? "" : "es"} (hold at ${sb.gate.threshold}) -> ${sb.gate.verdict.toUpperCase()}${sb.gate.reached ? "" : ` if it were today; ${sb.gate.daysLeft} days left`}`,
     `  ${sb.gate.action}`,
     ...(sb.gate.note ? [`  ${sb.gate.note}`] : []),
     ...(sb.totals.possibleRounds ? [`  ${sb.totals.possibleRounds} held conversation${sb.totals.possibleRounds === 1 ? "" : "s"} after a first may be a next round; not counted until logged.`] : []),
     ...(sb.upcoming.length ? ["", "Upcoming conversations", ...sb.upcoming.map(c => `  ${c.date}  ${c.company} · ${c.title}${c.round && c.round > 1 ? ` (round ${c.round})` : ""}`)] : []),
+    "",
+    `Outcomes, all time: ${sb.outcomes.applications} applications in, ${sb.outcomes.answered} answered, ${sb.outcomes.interviews} reached a conversation, ${sb.outcomes.waiting} waiting`,
+    `  warm (intro, referral or in person; by company)  ${sb.outcomes.warm.interviews}/${sb.outcomes.warm.applications} reached a conversation${sb.outcomes.warm.applications ? "" : "  (none logged: openapply intro)"}`,
+    `  cold note to someone there within 48 hours       ${sb.outcomes.note.interviews}/${sb.outcomes.note.applications} reached a conversation`,
+    `  no note                                          ${sb.outcomes.cold.interviews}/${sb.outcomes.cold.applications} reached a conversation`,
     "",
     "Milestones",
     ...sb.milestones.map(m => `  ${m.date}  ${m.daysLeft < 0 ? `${-m.daysLeft}d ago` : m.daysLeft === 0 ? "today" : `in ${m.daysLeft}d`}  ${m.title}`),

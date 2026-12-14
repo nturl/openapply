@@ -1,5 +1,6 @@
 import { splitList } from "./resume-import.js";
 import type { Resume } from "./types.js";
+import { neverUsed, type VoiceUse } from "./voice-guide.js";
 
 type Entry = Resume["experience"][number];
 
@@ -30,6 +31,15 @@ function similar(t: string, m: string, corpus: Set<string>): boolean {
   return x.length > 0 && y.size > 0 && x.every(w => y.has(w));
 }
 
+/** Words that make a title a lesser one: dropping them promotes the title ("Associate PM" is not "PM"). */
+const QUALIFIER = /\b(?:intern|associate|assistant|junior|jr|deputy|vice|co|acting|interim|contract|contractor|part time)\b/g;
+
+/** Every qualifier in the master title is still in the tailored one. */
+const keepsQualifiers = (t: string, m: string) => {
+  const own = ` ${tokens(t).join(" ")} `;
+  return (tokens(m).join(" ").match(QUALIFIER) ?? []).every(q => own.includes(` ${q} `));
+};
+
 /** "October 2024" / "Oct. 2024" / "10/2024" -> "2024-10"; "2024" -> "2024"; "Present" -> "present". */
 function dateKey(d: string): string {
   const s = d.toLowerCase().trim();
@@ -55,37 +65,68 @@ function resumeText(r: Resume): string {
 /** Scheduling figures a question states ("5-days in office", "3 days per week"): echoing one is not a new claim. */
 const logistics = (q: string) => (q.match(/\d+(?=\s*-?\s*(?:days?|hours?|weeks?)\b)/gi) ?? []).map(figureKey);
 
-/** `ownAnswers` is the user's own saved form answers (salary, start date): known for form answers only. */
+/** A year reads as a date after in/since/from/until/through/by/during/of, a month, a dash or "(" or "[", or before a dash,
+ *  ")" or "]", a comma or the end of the text. "Onboarded 2023 customers" is a count, not a date. */
+const DATE_BEFORE = new RegExp(`(?:\\b(?:in|since|from|until|through|by|during|of)|\\b(?:${MONTHS.join("|")})[a-z]*\\.?|[-–(\\[])\\s*$`, "i");
+const DATE_AFTER = /^\s*(?:[-–)\],]|$)/;
+const readsAsDate = (text: string, at: number, raw: string) =>
+  DATE_BEFORE.test(text.slice(0, at)) || /,$/.test(raw.trim()) || DATE_AFTER.test(text.slice(at + raw.length));
+
+/** Bare years (1990 to 2099) inside the master's start to end dates for an employer: a bullet naming one as a date
+ *  (readsAsDate) is not a new claim. */
+function tenureYears(entries: Entry[]): Set<string> {
+  const years = new Set<string>();
+  for (const e of entries) {
+    const from = +dateKey(e.start ?? "").slice(0, 4);
+    const endKey = dateKey(e.end ?? "");
+    const to = endKey === "present" ? new Date().getFullYear() : +endKey.slice(0, 4);
+    if (!from || !to) continue;
+    for (let y = Math.max(from, 1990); y <= Math.min(to, 2099); y++) years.add(String(y));
+  }
+  return years;
+}
+
+/**
+ * `ownAnswers` is the user's own saved form answers (salary, start date): known for form answers only.
+ * `factBank` is the user's audited fact bank: its numbers are known for form answers and the cover letter, not the resume.
+ */
 export function truthCheck(
-  master: Resume, sourceText: string, tailored: Resume, coverLetter?: string, answers?: Record<string, string>, ownAnswers = "",
+  master: Resume, sourceText: string, tailored: Resume, coverLetter?: string, answers?: Record<string, string>, ownAnswers = "", factBank = "",
 ): string[] {
   const w: string[] = [];
   const corpus = `${resumeText(master)}\n${sourceText}`;
   const known = new Set(figures(corpus));
   const own = new Set(figures(ownAnswers));
+  const facts = new Set(figures(factBank));
   const corpusLow = corpus.toLowerCase();
   const corpusWords = new Set(tokens(corpus));
   const same = (t: string, m: string) => similar(t, m, corpusWords);
 
   // ---- numbers in every free-text field
-  const fields: Array<{ where: string; text: string; question?: string }> = [];
+  const fields: Array<{ where: string; text: string; question?: string; years?: Set<string>; prose?: true }> = [];
   if (tailored.summary) fields.push({ where: "the summary", text: tailored.summary });
   if (tailored.headline) fields.push({ where: "the headline", text: tailored.headline });
-  for (const e of tailored.experience ?? []) (e.bullets ?? []).forEach((b, i) => fields.push({ where: `${e.company} bullet ${i + 1}`, text: b }));
+  for (const e of tailored.experience ?? []) {
+    const years = tenureYears((master.experience ?? []).filter(x => same(e.company, x.company)));
+    (e.bullets ?? []).forEach((b, i) => fields.push({ where: `${e.company} bullet ${i + 1}`, text: b, years }));
+  }
   for (const p of tailored.projects ?? []) {
     if (p.description) fields.push({ where: `${p.name} description`, text: p.description });
     (p.bullets ?? []).forEach((b, i) => fields.push({ where: `${p.name} bullet ${i + 1}`, text: b }));
   }
   for (const x of tailored.extras ?? []) (x.items ?? []).forEach((t, i) => fields.push({ where: `${x.heading} item ${i + 1}`, text: t }));
   for (const e of tailored.education ?? []) (e.details ?? []).forEach((t, i) => fields.push({ where: `${e.school} detail ${i + 1}`, text: t }));
-  if (coverLetter) fields.push({ where: "the cover letter", text: coverLetter });
-  for (const [q, a] of Object.entries(answers ?? {})) if (a) fields.push({ where: `the answer to "${q}"`, text: String(a), question: q });
+  if (coverLetter) fields.push({ where: "the cover letter", text: coverLetter, prose: true });
+  for (const [q, a] of Object.entries(answers ?? {})) if (a) fields.push({ where: `the answer to "${q}"`, text: String(a), question: q, prose: true });
 
   for (const f of fields) {
     const asked = f.question === undefined ? [] : logistics(f.question);
-    const ok = (k: string) => known.has(k) || (f.question !== undefined && (own.has(k) || asked.includes(k)));
-    for (const raw of f.text.match(FIGURE) ?? []) {
-      if (!ok(figureKey(raw))) w.push(`New number "${raw.trim()}" in ${f.where} is not in your master resume`);
+    const ok = (k: string) => known.has(k) || (!!f.prose && facts.has(k)) || (f.question !== undefined && (own.has(k) || asked.includes(k)));
+    for (const m of f.text.matchAll(FIGURE)) {
+      const raw = m[0];
+      const shown = raw.trim().replace(/,+$/, "");
+      if (f.years?.has(shown) && readsAsDate(f.text, m.index, raw)) continue;
+      if (!ok(figureKey(raw))) w.push(`New number "${shown}" in ${f.where} is not in your master resume${f.prose && factBank ? " or fact bank" : ""}`);
     }
     if (f.text.includes("—")) w.push(`Style: em dash in ${f.where}; use a comma, colon or period`);
   }
@@ -103,7 +144,7 @@ export function truthCheck(
   for (const e of tailored.experience ?? []) {
     const m = (master.experience ?? []).filter(x => same(e.company, x.company));
     if (!m.length) { w.push(`Employer "${e.company}" is not in your master resume`); continue; }
-    const match = m.find(x => same(e.title, x.title));
+    const match = m.find(x => same(e.title, x.title) && keepsQualifiers(e.title, x.title));
     if (!match) w.push(`Title "${e.title}" at ${e.company} does not match your master resume (${m.map(x => `"${x.title}"`).join(", ")})`);
     const ref: Entry = match ?? m[0];
     for (const k of ["start", "end"] as const) {
@@ -144,7 +185,7 @@ export function truthCheck(
 // ---------------------------------------------------------------- voice
 
 const CLICHES: Array<[RegExp, string]> = [
-  [/\bi am (so |truly |really )?thrilled\b/i, "I am thrilled"],
+  [/\bthrilled\b/i, "thrilled"],
   [/\bi am (so |truly |really )?excited to apply\b/i, "I am excited to apply"],
   [/\bpassionate about\b/i, "passionate about"],
   [/\bleverag(e|es|ed|ing)\b/i, "leverage"],
@@ -165,25 +206,94 @@ const CLICHES: Array<[RegExp, string]> = [
   [/\bseamless(ly)?\b/i, "seamless"],
   [/\brobust\b/i, "robust"],
   [/\balign(s|ed)? with your (mission|values)\b/i, "align with your mission"],
+  [/\b(moreover|furthermore)\b/i, "moreover / furthermore"],
+  [/\bpivotal\b/i, "pivotal"],
+  [/\bvibrant\b/i, "vibrant"],
+  [/\bmeticulous(ly)?\b/i, "meticulous"],
+  [/\bcommendable\b/i, "commendable"],
+  [/\bin conclusion\b/i, "in conclusion"],
+  [/\bit(['’]s| is) worth noting\b/i, "it's worth noting"],
+  [/\bdeep dive\b|\b(dive|dives|dove|diving) into\b/i, "dive into"],
+  [/\bhope this (email |message |note )?finds you well\b/i, "I hope this finds you well"],
+  [/\bplease find attached\b/i, "Please find attached"],
+  [/\b(bottom line|key takeaway)s?:/i, "Bottom line: / Key takeaway:"],
+  [/\bthis is where (things get|it gets) exciting\b/i, "This is where things get exciting"],
+  [/\bthink about it:/i, "Think about it:"],
+  [/\bdriv(e|es|ing) (real |meaningful )?impact\b/i, "drive impact"],
+  [/\bthink(ing)? outside the box\b/i, "think outside the box"],
+  [/\bvaluable asset\b/i, "valuable asset"],
+  [/\bthought leader(ship)?\b/i, "thought leader"],
+  [/\bhoned\b/i, "honed"],
+  [/\bi(['’]m| am) confident (that )?i (can|could|would|will)\b/i, "I am confident that I can"],
 ];
+
+/** Rare in a person's writing and common in a model's: one in a piece is fine, two is a tell. */
+const SOFT = /\b(incredibly|genuinely|truly|absolutely)\b|\bat the end of the day\b|(?:^|[.!?]\s+|\n\s*)excited to\b/gi;
+/** What a chat assistant says before the draft, or leaves in it for the user to fill. */
+const ASSISTANT = /^\s*(certainly|absolutely|sure)[!,]|\bhere(['’]s| is) (a|an|the|your) (updated |revised |short |quick )?(draft|version|message|email|note)\b/i;
+const PLACEHOLDER = /\[(?:CONFIRM|FILL IN|INSERT|YOUR\b|[A-Z][A-Za-z]* (?:NAME|Name|URL|LINK|Link))[^\]\n]*\]/;
+
+/** Name endings a person leaves off ("Hex" for "Hex Technologies"); the same list src/prior.ts strips. */
+const COMPANY_SUFFIX = /^(?:inc|llc|ltd|corp|co|ai|labs|hq|technologies)$/;
 
 /**
  * Whether the text names the company. Lever has no display name, so its company is the board slug title-cased
- * ("Initrodesystems 2"): drop the board counter and also accept the short form a person would write ("Initrode"),
+ * ("Miteksystems 2"): drop the board counter and also accept the short form a person would write ("Mitek"),
  * a word of five or more letters that starts the slug-glued name.
  */
 export function mentions(text: string, company: string): boolean {
   const name = company.toLowerCase().replace(/,?\s*(inc|llc|ltd|corp)\.?$/i, "").replace(/\s+\d+$/, "");
   const lower = text.toLowerCase();
-  return lower.includes(name) || (lower.match(/[a-z0-9]+/g) ?? []).some(word => word.length >= 5 && name.split(" ")[0].startsWith(word));
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  while (words.length > 1 && COMPANY_SUFFIX.test(words[words.length - 1])) words.pop();
+  const short = words.join(" ");
+  return lower.includes(name)
+    || (!!short && ` ${lower.split(/[^\p{L}\p{N}]+/u).join(" ")} `.includes(` ${short} `))
+    || (lower.match(/[a-z0-9]+/g) ?? []).some(word => word.length >= 5 && name.split(" ")[0].startsWith(word));
 }
 
-/** Style warnings for AI-sounding prose. `company` enables the "could be sent to anyone" check. */
-export function voiceCheck(text: string, company?: string): string[] {
+type ProseName = { name: string; sayInstead: string };
+const proseNames = (list?: ProseName[]) => (list ?? []).filter(x => x?.name?.trim() && x.sayInstead?.trim());
+
+/** The brief rule for names the user keeps out of prose, or undefined when there are none. */
+export function proseNamesRule(list?: ProseName[]): string | undefined {
+  const l = proseNames(list);
+  if (!l.length) return undefined;
+  return `Never name ${l.map(x => `"${x.name.trim()}" (say "${x.sayInstead.trim()}" instead)`).join(", ")} in a cover letter, form answer or outreach message: describe the work. The resume still names every employer.`;
+}
+
+/** The entries of `list` that `text` names, case-insensitive, as whole words. */
+export function namedInProse(text: string, list?: ProseName[]): ProseName[] {
+  return proseNames(list).filter(x => {
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}])${x.name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu");
+    return re.test(text);
+  });
+}
+
+/**
+ * Style warnings for AI-sounding prose. `company` enables the "could be sent to anyone" check. `use` says where the
+ * text is going: it picks which of the user's own never-phrases (voice.md) apply, and a message to a person
+ * ("outreach") also gets the dash and exclamation checks the pack gets from truthCheck.
+ */
+export function voiceCheck(text: string, company?: string, use?: VoiceUse): string[] {
   const w: string[] = [];
   for (const [re, label] of CLICHES) {
     if (re.test(text)) w.push(`Voice: "${label}" reads as AI boilerplate; say it plainly or cut it`);
   }
+  if (/\bhonestly\b|\bthe honest answer\b/i.test(text)) w.push('Voice: "honestly" is on the never list; cut it');
+  if (ASSISTANT.test(text)) w.push("Voice: a line from the assistant is left in the text; keep only the message itself");
+  const slot = PLACEHOLDER.exec(text)?.[0];
+  if (slot) w.push(`Voice: placeholder "${slot}" left in; fill it or cut the line`);
+  const soft = [...new Set((text.match(SOFT) ?? []).map(x => x.replace(/^[\s.!?]+/, "").toLowerCase()))];
+  const softCount = text.match(SOFT)?.length ?? 0;
+  if (softCount > 1) w.push(`Voice: ${softCount} intensifiers (${soft.map(x => `"${x}"`).join(", ")}); keep one at most`);
+  if (use === "outreach") {
+    if (/—|\s–\s/.test(text)) w.push("Voice: dash in the message; use a period or a comma");
+    const bangs = text.match(/!/g)?.length ?? 0;
+    if (bangs > 1) w.push(`Voice: ${bangs} exclamation marks; keep one at most`);
+    if (/\*\*[^*\n]+\*\*|^#{1,4}\s/m.test(text)) w.push("Voice: bold or a heading inside a message; write it as plain sentences");
+  }
+  for (const p of neverUsed(text, use)) w.push(`Voice: "${p}" is on your never list (voice.md); say the fact underneath or cut it`);
   const spear = text.match(/\bspearhead(ed|ing|s)?\b/gi)?.length ?? 0;
   if (spear > 1) w.push(`Voice: "spearheaded" used ${spear} times`);
 

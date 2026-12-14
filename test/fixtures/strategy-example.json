@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "source": "fictional example for tests (the shape of a real strategy file)",
+  "timeZone": "America/New_York",
+  "leadLane": "AI deployment strategist and enablement seats at NYC AI startups",
+  "start": "2026-11-02",
+  "companies": [
+    {
+      "company": "Kestrel",
+      "seat": "AI Strategist (Enablement seat ambiguous), NYC",
+      "path": "Live. Maya's intro after the Amp x Kestrel event. Screen Fri Nov 6 10:00, step 2 of 5",
+      "firstMove": "Win Friday. Same-day thank-you."
+    },
+    {
+      "company": "Lumen",
+      "seat": "Strategist, Agent Development, NYC (on-site)",
+      "path": "Sam Ortiz to Priya Shah (ask 01). Backup Leo Park to Tom Reyes (ask 04)",
+      "firstMove": "Send ask 01 first."
+    },
+    {
+      "company": "Orbit",
+      "seat": "Forward Deployed Engineer, NYC (5 days on-site)",
+      "path": "Dana Wells to Omar Haddad, co-founder and CTO",
+      "firstMove": "Apply, then one email to Dana about Orbit only."
+    },
+    {
+      "company": "Pylon",
+      "seat": "AI Deployment Strategist, NYC (3 days in office)",
+      "path": "Kit to Ian Cole (my call); cold alternative Rosa Lin",
+      "firstMove": "Decide the Kit ask; apply the same day either way."
+    },
+    {
+      "company": "Quill",
+      "seat": "AI Deployment Strategist, NYC (on-site)",
+      "path": "Eli Grant, co-founder and CEO",
+      "firstMove": "Retarget the pack to the strategist seat. One LinkedIn DM, no chase.",
+      "noChase": true
+    }
+  ],
+  "bench": [
+    {
+      "company": "Bramble",
+      "note": "On-site swap: Deployment Strategist, NYC"
+    },
+    {
+      "company": "Cobalt",
+      "note": "On-site swap: Deployment Strategist, Future Platforms"
+    },
+    {
+      "company": "Delphi",
+      "note": "On-site swap: AI Deployment Lead"
+    },
+    {
+      "company": "Ember",
+      "note": "Only on a yes to five days on-site"
+    },
+    {
+      "company": "Fennel",
+      "note": "Outreach-first note before applying"
+    },
+    {
+      "company": "Garnet",
+      "note": "Already submitted: send a direct note to one person"
+    },
+    {
+      "company": "Harbor",
+      "note": "Already submitted: send a direct note to one person"
+    }
+  ],
+  "weeklyTargets": {
+    "warmAsks": 4,
+    "applications": 5
+  },
+  "halveIfFewerSubmitted": 3,
+  "personWithinHours": 48,
+  "askWindowDaysBefore": 14,
+  "ruleSince": "2026-11-02",
+  "followUpDays": 7,
+  "liveWithinDays": 30,
+  "milestones": [
+    {
+      "date": "2026-11-05",
+      "title": "Transition answers in my own words",
+      "doneMeans": "Northstar exit, Bluefin exit, years answer (about 2.5 years, about 23 months on payroll)"
+    },
+    {
+      "date": "2026-11-06",
+      "title": "Kestrel screen held, and the decision sitting",
+      "doneMeans": "Debrief written, thank-you sent. Decisions: on-site yes or no; salary answer set in OpenApply; Two other leads confirmed out; the Kit ask; the connector rule"
+    },
+    {
+      "date": "2026-11-08",
+      "title": "Corrected record everywhere, top asks out",
+      "doneMeans": "Corrected resume in OpenApply master, LinkedIn and the site PDF (intros send people to LinkedIn); asks sent to Sam, Dana (Orbit), Eli; Lumen, Orbit, Pylon applied"
+    },
+    {
+      "date": "2026-11-13",
+      "title": "The five are in",
+      "doneMeans": "All five applied or asked, each with a person; Garnet and Harbor notes sent"
+    },
+    {
+      "date": "2026-11-15",
+      "title": "Runway inputs real",
+      "doneMeans": "Monthly budget checked; savings runway re-anchored; benefits options compared"
+    },
+    {
+      "date": "2026-11-22",
+      "title": "First conversations",
+      "doneMeans": "At least 4 first conversations since Nov 3; at least 1 process past a first screen; first setup-session write-up drafted. If the runway is short, take the Dec 3 widen decision now"
+    },
+    {
+      "date": "2026-12-03",
+      "title": "Decision gate",
+      "gate": true,
+      "doneMeans": "Target: 6 first conversations, 2 processes past the first screen, about 16 warm asks and 20 applications sent"
+    },
+    {
+      "date": "2026-12-18",
+      "title": "Last working week",
+      "doneMeans": "Every live process at a final round or offer"
+    },
+    {
+      "date": "2027-01-15",
+      "title": "Runway gate",
+      "gate": true,
+      "doneMeans": "No offer: walk-away drops to the posted band of any seat I want; bridge income becomes the priority"
+    }
+  ],
+  "gate": {
+    "date": "2026-12-03",
+    "holdAtLiveProcesses": 3,
+    "hold": "Hold the lane, push each process to a final round before Dec 18.",
+    "widen": "Widen to faster-hiring implementation and onboarding seats, contract-to-hire, the ops and strategy-and-ops lane and the bench. Start bridge income.",
+    "noRoundPassed": "Nothing got past a first screen: the screen is the problem, not the funnel. Review the recorded screens against the story bank before sending more.",
+    "targets": {
+      "firstConversations": 6,
+      "pastFirstScreen": 2,
+      "warmAsks": 16,
+      "applications": 20
+    }
+  }
+}

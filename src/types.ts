@@ -58,11 +58,18 @@ export interface JobFilters {
   company?: string;
   /** Substring match on location, case-insensitive. */
   location?: string;
+  /** Instead of the substring: every name of the place `location` names (search.ts placeNames), each a whole word. */
+  locationNames?: string[];
   remote?: boolean;
   ats?: Ats;
   postedWithinDays?: number;
   minSalary?: number;
   includeClosed?: boolean;
+  /** "relevance" (default: bm25 with a query, newest without) or "recent" (newest first even with a query). */
+  sort?: "relevance" | "recent";
+  /** With a query and relevance order: multiplies each row's text relevance by this weight (title, posted-or-first-seen
+   *  ISO date). 1 keeps a row where it is; below 1 sorts it after rows of similar relevance, never out of the results. */
+  rankWeight?: (title: string, posted: string) => number;
   limit?: number;
   offset?: number;
 }
@@ -71,8 +78,11 @@ export interface JobFilters {
 export interface Education { school: string; degree?: string; discipline?: string; startYear?: number; endYear?: number }
 
 export interface Profile {
+  /** Legal first name, for First Name and legal-name fields. */
   firstName: string;
   lastName: string;
+  /** The first name the user goes by, for "Preferred First Name" fields. Defaults to firstName. */
+  preferredName?: string;
   email: string;
   phone?: string;
   /** City, region, country as the user wants it written. */
@@ -87,6 +97,12 @@ export interface Profile {
   salaryExpectation?: string;
   noticePeriod?: string;
   pronouns?: string;
+  /** Home address for forms that ask for a street, mailing or permanent address (or only its city, state or zip). */
+  address?: { street?: string; city?: string; state?: string; zip?: string };
+  /** Whether the user is bound by a non-compete: answers "Have you signed a non-compete?". */
+  nonCompete?: boolean;
+  /** false answers "Do you have relatives employed by X?" with No; true leaves it to the user (they must name them). */
+  relativesAtEmployers?: boolean;
   /** EEO/self-ID: default is to decline, never guess. A value may list alternates for different form wordings: "Man|Male". */
   eeo?: { gender?: string; race?: string; veteran?: string; disability?: string; hispanic?: string; transgender?: string; orientation?: string };
   /** What the user is looking for; drives matching. */
@@ -96,6 +112,8 @@ export interface Profile {
     locations?: string[];
     remoteOk?: boolean;
     excludeCompanies?: string[];
+    /** Companies whose other roles still show in matches after the user withdrew from one of their roles. */
+    allowCompanies?: string[];
     excludeKeywords?: string[];
     minSalary?: number;
     seniority?: string[];
@@ -121,6 +139,10 @@ export interface Profile {
   proofPoints?: string[];
   /** Figures or phrases the user's own records do not back (an audit dropped them): why-us drafts must never use them. */
   avoidClaims?: string[];
+  /** Past employers the user keeps out of letters, answers and outreach, with the phrase to use instead. The resume still names them. */
+  avoidNamesInProse?: Array<{ name: string; sayInstead: string }>;
+  /** Words that mark a personal way in when the user writes them in an outreach note (a school nickname, a team, a group: "Go Bears"). Schools in education count already. A rewrite must keep them. */
+  personalTies?: string[];
 }
 
 /** One base resume: the user's own finished PDF and the job keywords that pick it. */
@@ -162,6 +184,11 @@ export interface ApplicationPack {
    * until the user edits it or keeps it; a no-honest-link draft can only be edited.
    */
   drafted?: Record<string, DraftedAnswer>;
+  /**
+   * Review-pass problems the user dismissed, by question (the problem text, as reviewAnswers words it). A dismissed
+   * problem no longer blocks fill or shows as "Fix before filling", and stays dismissed when the review runs again.
+   */
+  dismissedProblems?: Record<string, string[]>;
 }
 
 /** A drafted answer awaiting the user's review. */
@@ -189,8 +216,8 @@ export interface Application {
   confirmationCode?: string;
   submittedAt?: string;
   notes?: string;
-  /** "history" when the row came from import_history (an application made before OpenApply). */
-  source?: "history";
+  /** "history" when the row came from import_history (an application made before OpenApply); "offsite" from log_applied_offsite (sent outside OpenApply, current). */
+  source?: "history" | "offsite";
   updatedAt: string;
   createdAt: string;
 }
@@ -215,6 +242,8 @@ export interface FormField {
   suggested?: string;
   /** Where the suggestion came from: profile | pack | savedAnswer | default. */
   source?: string;
+  /** The repeating block the field sits in, when the form has one (Greenhouse's Employment and Education share date labels). */
+  section?: "employment" | "education";
 }
 
 export interface FormInspection {
@@ -238,6 +267,10 @@ export interface FillResult {
   screenshot?: string;
   confirmationCode: string;
   captchaDetected: boolean;
+  /** LinkedIn Easy Apply: OpenApply stops at the review page and the user clicks Submit themselves. */
+  userSubmits?: boolean;
+  /** Where a step-wise fill stopped and what the user does next. */
+  note?: string;
 }
 
 /** What one fill put on the form, kept (kv `fill:<jobId>`) for the approval view, approve and submit. */
@@ -275,8 +308,13 @@ export interface Outreach {
   contact?: string;         // address or profile URL the user supplied
   message?: string;
   sentAt: string;
-  status: "draft" | "sent" | "replied" | "meeting" | "no_reply" | "closed";
+  /** accepted: a LinkedIn connection request they accepted, with no reply yet. It stays in the nudge sequence like sent. */
+  status: "draft" | "sent" | "accepted" | "replied" | "meeting" | "no_reply" | "closed";
   followUps: number;
   lastTouchAt: string;
   notes?: string;
+  /** The next nudge, drafted and waiting for the user to send it themselves (sent rows only). */
+  nudge?: string;
+  /** Nudges already sent, oldest first: the record of what went out after the first message. */
+  nudgesSent?: Array<{ n: number; at: string; text?: string }>;
 }

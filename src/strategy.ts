@@ -7,7 +7,7 @@ import { ensureHome, home } from "./paths.js";
  * targets, milestones and the decision gate. It lives in strategy.json in the data dir. Reading never writes: with
  * no file the scoreboard uses the generic built-in defaults below (no companies, no milestones), and the file is
  * created only by `openapply scoreboard --init-config [file]`. A personal strategy is a JSON file kept outside the
- * code (for example strategy/example.json).
+ * code (test/fixtures/strategy-example.json shows the shape).
  */
 export interface StrategyCompany {
   company: string;
@@ -19,6 +19,8 @@ export interface StrategyCompany {
   firstMove?: string;
   /** One message, no chase: sent messages here never show as follow-ups due. */
   noChase?: boolean;
+  /** What the user knows about the path (who the connector is, how they know them), shown under it on the card. */
+  pathNote?: string;
 }
 
 export interface StrategyMilestone {
@@ -55,11 +57,18 @@ export interface StrategyConfig {
   askWindowDaysBefore: number;
   /** Applications submitted on or after this date fall under the 48-hour rule (plus any at the five or the bench). */
   ruleSince: string;
-  /** A sent message quiet this many days gets a follow-up. */
+  /** Legacy flat follow-up gap. The nudge sequence (nudgeDays) sets when follow-ups are due now. */
   followUpDays: number;
+  /** The nudge sequence: days from the last touch to nudge 1, nudge 2, and the final nudge. Closes as no_reply a week after the last. */
+  nudgeDays: number[];
   /** An interview or offer with activity in this many days counts as a live process. */
   liveWithinDays: number;
   milestones: StrategyMilestone[];
+  /**
+   * Files or folders (absolute or ~ paths) the Ask panel on a strategy card may read. Unset: the plan folder named in
+   * `source`, plus the notes files beside that folder whose names say warm, paths, contacts or people.
+   */
+  askSources?: string[];
   gate: {
     date: string;
     /** This many live processes or more: hold the lane. Fewer: widen. */
@@ -88,6 +97,7 @@ export const STRATEGY_DEFAULTS: StrategyConfig = {
   askWindowDaysBefore: 14,
   ruleSince: "2026-11-02",
   followUpDays: 7,
+  nudgeDays: [4, 7, 10],
   liveWithinDays: 30,
   milestones: [],
   gate: {
@@ -99,6 +109,21 @@ export const STRATEGY_DEFAULTS: StrategyConfig = {
     targets: { firstConversations: 6, pastFirstScreen: 2, warmAsks: 16, applications: 20 },
   },
 };
+
+/**
+ * The defaults for a fresh install: week 1 is the Monday of `now`'s week (in the default time zone) and the gate
+ * falls as many days later as in STRATEGY_DEFAULTS (31), so an empty install starts at week 1, gate ahead.
+ */
+export function defaultStrategy(now: Date = new Date()): StrategyConfig {
+  const D = STRATEGY_DEFAULTS;
+  const day = 86400e3;
+  const today = Date.parse(new Intl.DateTimeFormat("en-CA", { timeZone: D.timeZone }).format(now));
+  const monday = today - ((new Date(today).getUTCDay() + 6) % 7) * day;
+  const gateDays = (Date.parse(D.gate.date) - Date.parse(D.start)) / day;
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const start = iso(monday);
+  return { ...D, start, ruleSince: start, gate: { ...D.gate, date: iso(monday + gateDays * day) } };
+}
 
 export const strategyPath = (): string => join(home(), "strategy.json");
 
@@ -122,6 +147,7 @@ const CHECKS: Array<[string, (v: unknown) => boolean]> = [
   ["weeklyTargets.warmAsks", isNum], ["weeklyTargets.applications", isNum],
   ["halveIfFewerSubmitted", isNum], ["personWithinHours", isNum], ["askWindowDaysBefore", isNum],
   ["followUpDays", isNum], ["liveWithinDays", isNum],
+  ["nudgeDays", v => Array.isArray(v) && v.length > 0 && v.length <= 6 && v.every(isNum)],
   ["gate.date", isDate], ["gate.holdAtLiveProcesses", isNum],
   ["gate.hold", isStr], ["gate.widen", isStr], ["gate.noRoundPassed", isStr],
   ["gate.targets.firstConversations", isNum], ["gate.targets.pastFirstScreen", isNum],
@@ -162,6 +188,16 @@ export function parseStrategy(raw: unknown): { config: StrategyConfig; warnings:
     const { noChase: _, ...rest } = c;
     return rest;
   });
+  config.companies = config.companies.map(c => {
+    if (c.pathNote === undefined || typeof c.pathNote === "string") return c;
+    warnings.push(`strategy.json: companies "${c.company}" pathNote is ${JSON.stringify(c.pathNote)}, not text; ignored.`);
+    const { pathNote: _, ...rest } = c;
+    return rest;
+  });
+  if (config.askSources !== undefined && !(Array.isArray(config.askSources) && config.askSources.every(isStr))) {
+    warnings.push(`strategy.json: askSources is ${JSON.stringify(config.askSources)}, not a list of paths; ignored.`);
+    delete config.askSources;
+  }
   return { config, warnings };
 }
 
@@ -169,10 +205,10 @@ export function parseStrategy(raw: unknown): { config: StrategyConfig; warnings:
  * The strategy config, read without writing anything. No file: the built-in defaults, with a warning saying how to
  * write one. A file that will not parse: the defaults and a warning, the file left as it is.
  */
-export function loadStrategy(): { config: StrategyConfig; path: string; exists: boolean; warnings: string[] } {
+export function loadStrategy(now: Date = new Date()): { config: StrategyConfig; path: string; exists: boolean; warnings: string[] } {
   const path = strategyPath();
   if (!existsSync(path)) {
-    return { config: STRATEGY_DEFAULTS, path, exists: false,
+    return { config: defaultStrategy(now), path, exists: false,
       warnings: [`No strategy.json yet: using the built-in defaults (no lead companies or milestones). Run \`openapply scoreboard --init-config [file]\` to write ${path}.`] };
   }
   try {
@@ -189,7 +225,7 @@ export function loadStrategy(): { config: StrategyConfig; path: string; exists: 
  */
 export function initStrategy(from?: string): { path: string } {
   const path = strategyPath();
-  let config: unknown = STRATEGY_DEFAULTS;
+  let config: unknown = defaultStrategy();
   if (from) {
     config = JSON.parse(readFileSync(from, "utf8"));
     const { warnings } = parseStrategy(config);

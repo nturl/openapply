@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 
-export type AdapterName = "greenhouse" | "lever" | "ashby" | "generic";
-const NAMES: AdapterName[] = ["greenhouse", "lever", "ashby", "generic"];
+export type AdapterName = "greenhouse" | "lever" | "ashby" | "linkedin" | "generic";
+const NAMES: AdapterName[] = ["greenhouse", "lever", "ashby", "linkedin", "generic"];
 
 function host(url: string): string {
   try { return new URL(url).hostname.toLowerCase(); } catch { return ""; }
@@ -14,6 +14,15 @@ export function isGreenhouse(url: string): boolean {
 }
 export const isLever = (url: string) => /^jobs(\.eu)?\.lever\.co$/.test(host(url));
 export const isAshby = (url: string) => host(url) === "jobs.ashbyhq.com";
+/** A LinkedIn job: /jobs/view/<id>, or a search or collections page naming one with currentJobId. */
+export function linkedInJobId(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)linkedin\.com$/.test(u.hostname.toLowerCase())) return undefined;
+    return u.pathname.match(/\/jobs\/view\/(?:[^/]*-)?(\d{6,})/)?.[1] ?? (/^\/jobs\//.test(u.pathname) ? u.searchParams.get("currentJobId")?.match(/^\d{6,}$/)?.[0] : undefined);
+  } catch { return undefined; }
+}
+export const isLinkedInJob = (url: string) => !!linkedInJobId(url);
 export const isWorkday = (url: string) => /(^|\.)(myworkdayjobs|myworkdaysite)\.com$/.test(host(url));
 
 /** Which adapter drives a form URL. OPENAPPLY_ADAPTER forces one (tests use it for local fixtures). */
@@ -23,6 +32,7 @@ export function adapterFor(url: string): AdapterName {
   if (isGreenhouse(url)) return "greenhouse";
   if (isLever(url)) return "lever";
   if (isAshby(url)) return "ashby";
+  if (isLinkedInJob(url)) return "linkedin";
   return "generic";
 }
 

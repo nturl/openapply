@@ -160,11 +160,11 @@ test("fill route: header guard, needs a drafted pack, fills once, never submits"
   assert.equal((await fetch(url, { method: "POST", headers: H, body: "{}" })).status, 400);
 });
 
-test("fill route: a pack with TODO (you) answers is refused before the form is touched", async () => {
+test("fill route: a pack with TODO (Sam) answers is refused before the form is touched", async () => {
   const id = "greenhouse:acme:5";
   db.upsertJobs([job("5")]);
   writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume: {},
-    coverLetter: "Dear team, TODO (you): one specific reason.",
+    coverLetter: "Dear team, TODO (Sam): one specific reason.",
     answers: { "Why us?": "todo (sam): your real reason", "Start date": "Two weeks", "Visa?": "No" },
     warnings: [], createdAt: new Date().toISOString() }));
   db.setApplication(id, { status: "drafted" });
@@ -232,7 +232,7 @@ test("fill: an edit still being written when the fill starts is what the form ge
 test("fill route: the TODO check waits for an edit still being written", async () => {
   const id = "greenhouse:acme:9";
   db.upsertJobs([job("9")]);
-  writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume: {}, answers: { "Why us?": "TODO (you): your reason" }, warnings: [], createdAt: new Date().toISOString() }));
+  writeFileSync(join(packDir(id), "pack.json"), JSON.stringify({ jobId: id, resume: {}, answers: { "Why us?": "TODO (Sam): your reason" }, warnings: [], createdAt: new Date().toISOString() }));
   db.setApplication(id, { status: "drafted" });
   const seen: Record<string, string>[] = [];
   const s2 = await startServer(0, { uiDir: home, runDeps: { inspect: async j => ({ jobId: j, adapter: "greenhouse", url: "https://x", fields: [], missing: [], captchaDetected: false }), fill: await engineLikeFill(seen) } });

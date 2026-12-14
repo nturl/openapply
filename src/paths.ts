@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,9 +24,33 @@ export const paths = {
   get userBoards() { return join(home(), "boards.json"); },
 };
 
+/**
+ * Create the state folders. The data folder holds a resume, a profile, browser cookies and maybe an API key, so on
+ * macOS and Linux it is owner-only (0700): created that way, and tightened once if an older version made it 0755.
+ */
 export function ensureHome(): void {
-  for (const d of [home(), paths.packs, paths.screenshots, paths.browserProfile]) {
-    mkdirSync(d, { recursive: true });
+  const root = home();
+  const fresh = !existsSync(root);
+  for (const d of [root, paths.packs, paths.screenshots, paths.browserProfile]) {
+    mkdirSync(d, { recursive: true, mode: 0o700 });
+  }
+  if (process.platform !== "win32" && !process.env.OPENAPPLY_KEEP_MODE) {
+    try { if (fresh || (statSync(root).mode & 0o077)) chmodSync(root, 0o700); } catch { /* not ours to change */ }
+  }
+}
+
+/**
+ * Write a file all at once: a temp file beside it, then a rename, so a crash or a full disk never leaves half a
+ * profile or pack behind. Owner-only (0600) on macOS and Linux.
+ */
+export function writeFileAtomic(file: string, data: string | Uint8Array): void {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    writeFileSync(tmp, data, { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
   }
 }
 
@@ -40,6 +64,16 @@ export function packDir(jobId: string): string {
   const d = packPath(jobId);
   mkdirSync(d, { recursive: true });
   return d;
+}
+
+/**
+ * The Claude Code command: OPENAPPLY_CLAUDE_BIN, else the native installer's ~/.local/bin/claude when it exists (a
+ * LaunchAgent or service often runs without that folder on PATH), else plain `claude` from PATH.
+ */
+export function claudeBin(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OPENAPPLY_CLAUDE_BIN) return env.OPENAPPLY_CLAUDE_BIN;
+  const local = join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude");
+  return existsSync(local) ? local : "claude";
 }
 
 /** Package root (where data/ and ui/ live), resolved from src/ or dist/. */

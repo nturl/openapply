@@ -73,3 +73,27 @@ test("companyBrief", async () => {
   await assert.rejects(intel.companyBrief("nope"));
   assert.ok(!JSON.stringify(b).includes("—"));
 });
+
+test("why now: 'first' counts only when it means a first hire or a new function", async () => {
+  const no = ["We want a first-class builder.", "Effective your first day, benefits start.", "We hold first-class standards.",
+    "In your first week you meet the team.", "Your first 90 days, then your first month and first year.", "We use first-party data.",
+    "At first you will shadow sales.", "First and foremost, we value craft."];
+  const yes = ["You will be our first hire in New York.", "Be our first FDE.", "Join as our first designer.",
+    "Founding engineer wanted.", "Build the program from scratch.", "Take a product from 0 to 1."];
+  const brief = async (i: number, description: string) => {
+    db.upsertJobs([job(`first${i}`, "Engineer", { description })]);
+    return (await intel.companyBrief(`greenhouse:acme:first${i}`)).whyNow.some(w => w.includes("new function"));
+  };
+  let i = 0;
+  for (const d of no) assert.equal(await brief(i++, d), false, d);
+  for (const d of yes) assert.equal(await brief(i++, d), true, d);
+});
+
+test("companyBrief names the sections that hold only generic defaults", async () => {
+  const b = await intel.companyBrief("greenhouse:acme:4"); // the posting says 'first' and 'scale': why-now is derived
+  assert.deepEqual(b.generic, ["proofOfWorkIdeas", "questionsToAsk"]);
+  db.upsertJobs([{ ...job("plain1", "Account Executive"), id: "greenhouse:plainco:1", boardSlug: "plainco", company: "Plainco", description: "Sell our product." }]);
+  const p = await intel.companyBrief("greenhouse:plainco:1"); // nothing pins down why now: the fallback line only
+  assert.equal(p.whyNow.length, 1);
+  assert.deepEqual(p.generic, ["whyNow", "proofOfWorkIdeas", "questionsToAsk"]);
+});

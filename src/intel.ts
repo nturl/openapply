@@ -126,6 +126,8 @@ export interface CompanyBrief {
   proofOfWorkIdeas: string[];
   questionsToAsk: string[];
   focusCheck: string;
+  /** Sections that hold only the generic defaults (the same for any company), so a reader can set them aside. */
+  generic: Array<"whyNow" | "proofOfWorkIdeas" | "questionsToAsk">;
 }
 
 type Family = "pm" | "eng" | "gtm" | "design" | "ops" | "data" | "other";
@@ -183,17 +185,20 @@ const PROOF: Record<Family, (c: string) => string[]> = {
   ],
 };
 
+const NO_WHY_NOW = "Inference: nothing in the posting or local data pins down why now. That is a question for the recruiter.";
+
 function whyNowFor(job: Job, s: HiringSignals): string[] {
   const text = `${job.title}\n${job.description}`.toLowerCase();
   const w: string[] = [];
-  if (/\bfirst\b|\bfounding\b|\bearly\b|0\s*(to|-)\s*1|from scratch|zero to one/.test(text)) w.push("Inference: posting says 'first', 'founding' or 'from scratch', so this likely builds a new function rather than backfilling one.");
+  // "first" counts as in "our first hire", not "first-class", "your first day/90 days", "first-party", "at first", "first and foremost".
+  if (/(?<!\bat )\bfirst\b(?![\s-]+(?:class|days?|weeks?|months?|years?|party|\d|and foremost))|\bfounding\b|\bearly\b|0\s*(to|-)\s*1|from scratch|zero to one/.test(text)) w.push("Inference: posting says 'first', 'founding' or 'from scratch', so this likely builds a new function rather than backfilling one.");
   if (/\bseries [a-c]\b|recently raised|\bfunding\b|backed by/.test(text)) w.push("Inference: posting mentions funding, so hiring is probably tied to fresh capital. Confirm the round and date.");
   if (/\bscal(e|ing)\b|hyper.?growth|rapid growth/.test(text)) w.push("Inference: the text talks about scaling, so expect process-building and a fast-changing org.");
   if (/\breplace|\bbackfill/.test(text)) w.push("Inference: possible backfill; ask what the previous person did and why the seat opened.");
   if (/\bownership|end.to.end|wear many hats|ambiguity/.test(text)) w.push("Inference: language about ownership and ambiguity suggests a small team with loose process.");
   if (s.newLast30d >= 5) w.push(`Inference: ${s.newLast30d} roles opened in 30 days, so this hire is likely part of a broader build-out.`);
   if (s.closedLast30d >= 3 && s.newLast30d < 2) w.push("Inference: several roles closed recently with few new ones, which can mean a hiring freeze or a reorg. Ask about it.");
-  if (!w.length) w.push("Inference: nothing in the posting or local data pins down why now. That is a question for the recruiter.");
+  if (!w.length) w.push(NO_WHY_NOW);
   return w;
 }
 
@@ -230,9 +235,12 @@ export async function companyBrief(jobId: string): Promise<CompanyBrief> {
     `The problem this role solves right now, restated in your own words from the JD: "${job.title}" responsibilities.`,
     `Glassdoor or community chatter on how the team actually works (treat as anecdotal).`,
   ];
+  const whyNow = whyNowFor(job, signals);
   return {
-    job, signals, whyNow: whyNowFor(job, signals), researchChecklist,
+    job, signals, whyNow, researchChecklist,
     proofOfWorkIdeas: PROOF[fam](c), questionsToAsk: questionsFor(job, fam), focusCheck: focusCheck(job),
+    // Proof ideas are a per-role-family template and the questions a fixed list: both are generic every time.
+    generic: [...(whyNow.length === 1 && whyNow[0] === NO_WHY_NOW ? ["whyNow" as const] : []), "proofOfWorkIdeas", "questionsToAsk"],
   };
 }
 

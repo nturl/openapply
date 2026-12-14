@@ -77,7 +77,7 @@ function candidates(records: HistoryRecord[]) {
  * posting, and the duplicate guard warns about it instead). History is the lowest authority: it creates an application
  * or completes one that has not gone in yet, and never changes the status of one that has. Running it again changes nothing.
  */
-export function importHistory(records: HistoryRecord[]): HistoryReport {
+export function importHistory(records: HistoryRecord[], source: "history" | "offsite" = "history"): HistoryReport {
   validate(records);
   const { byUrl, jobs } = candidates(records);
   const report: HistoryReport = { created: 0, attached: 0, unchanged: 0 };
@@ -93,9 +93,9 @@ export function importHistory(records: HistoryRecord[]): HistoryReport {
     setApplication(id, {
       submittedAt: isoDate(r.appliedAt),
       ...(upgrade ? { status: r.status, confirmationCode: undefined } : {}),
-      ...(prev ? {} : { source: "history" as const }),
+      ...(prev ? {} : { source }),
     });
-    addEvent(id, "imported", "Imported from history");
+    addEvent(id, "imported", source === "offsite" ? "Logged as sent outside OpenApply" : "Imported from history");
     if (made) report.created++; else report.attached++;
   }
   return report;
@@ -104,7 +104,8 @@ export function importHistory(records: HistoryRecord[]): HistoryReport {
 /**
  * One application the user sent outside OpenApply (LinkedIn Easy Apply, a company site). Its URL is usually not the
  * board posting the index holds, so a URL that matches nothing falls back to the same company and title before a
- * placeholder is made. The date must carry its year: Date.parse reads "Oct 30" as 2001.
+ * placeholder is made. The date must carry its year: Date.parse reads "Oct 30" as 2001. A new row is marked source
+ * "offsite": a current application, counted and aged out like OpenApply's own, never listed as history.
  */
 export function logAppliedOffsite(r: { company: string; title: string; url?: string; date: string }): HistoryReport {
   if (typeof r.date !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(r.date.trim())) throw new Error("date must start YYYY-MM-DD, like 2026-11-02");
@@ -113,7 +114,7 @@ export function logAppliedOffsite(r: { company: string; title: string; url?: str
     const { byUrl, jobs } = candidates([rec]);
     if (!byUrl.has(urlOf(rec.url)) && jobs.some(j => sameCompany(j.company, rec.company) && sameTitle(j.title, rec.title))) rec.url = undefined;
   }
-  return importHistory([rec]);
+  return importHistory([rec], "offsite");
 }
 
 /** Portable exports are limited to dated, recorded submissions; never export drafts, fills or approval codes. */

@@ -57,6 +57,8 @@ test("lists the full toolset and instructions", async () => {
   assert.equal(score.annotations?.readOnlyHint, true);
   assert.match(score.description!, /never artifacts made/);
   assert.ok(client.getInstructions()?.includes("apply_outcomes"));
+  assert.notEqual(tools.find(t => t.name === "get_started")!.annotations?.readOnlyHint, true, "get_started records that an agent connected");
+  assert.equal(tools.find(t => t.name === "get_profile")!.annotations?.readOnlyHint, true, "the other read tools keep the hint");
   const outcomes = tools.find(t => t.name === "apply_outcomes")!;
   assert.notEqual(outcomes.annotations?.readOnlyHint, true);
   assert.match(outcomes.description!, /never invent outcomes/);
@@ -108,7 +110,7 @@ test("setup -> search -> brief -> pack -> track", async () => {
 
 test("fill_application refuses a pack with TODO answers before any browser opens", async () => {
   await call("save_application_pack", { job_id: JOB, resume: await call("get_resume"),
-    answers: { "Why Acme?": "TODO (you): your real reason" } });
+    answers: { "Why Acme?": "TODO (Sam): your real reason" } });
   const r: any = await client.callTool({ name: "fill_application", arguments: { job_id: JOB } });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /unfinished.*Why Acme\?/);
@@ -135,13 +137,13 @@ test("log_applied_offsite records a submitted row; apply_outcomes moves it; pipe
 
 test("due_follow_ups passes draft_days through; update_outreach refuses a follow-up on an unsent draft", async () => {
   const d = await call("draft_outreach", { company: "Acme", person: "Dee Draft", channel: "email", message: "hi", job_id: JOB });
-  assert.ok(!(await call("due_follow_ups")).some((r: any) => r.id === d.id), "a fresh draft is not due at the default 2 days");
-  const due = (await call("due_follow_ups", { draft_days: 0 })).find((r: any) => r.id === d.id);
+  assert.ok(!(await call("due_follow_ups")).items.some((r: any) => r.id === d.id), "a fresh draft is not due at the default 2 days");
+  const due = (await call("due_follow_ups", { draft_days: 0 })).items.find((r: any) => r.id === d.id);
   assert.equal(due?.kind, "send_or_close");
   const r: any = await client.callTool({ name: "update_outreach", arguments: { id: d.id, followed_up: true } });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /unsent draft/);
-  assert.equal((await call("list_outreach", { company: "Acme" })).find((x: any) => x.id === d.id).followUps, 0);
+  assert.equal((await call("list_outreach", { company: "Acme" })).items.find((x: any) => x.id === d.id).followUps, 0);
 });
 
 test("update_outreach message edits a draft (voice notes back) and refuses a sent row", async () => {
@@ -150,12 +152,12 @@ test("update_outreach message edits a draft (voice notes back) and refuses a sen
   assert.equal(e.message, "We are a dynamic team, v2");
   assert.equal(e.status, "draft");
   assert.ok(e.warnings.some((w: string) => /dynamic/.test(w)), "voice check reruns");
-  assert.equal((await call("list_outreach", { company: "Acme" })).find((x: any) => x.id === d.id).message, "We are a dynamic team, v2");
+  assert.equal((await call("list_outreach", { company: "Acme" })).items.find((x: any) => x.id === d.id).message, "We are a dynamic team, v2");
   await call("update_outreach", { id: d.id, status: "sent" });
   const r: any = await client.callTool({ name: "update_outreach", arguments: { id: d.id, message: "v3" } });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /already sent/);
-  assert.equal((await call("list_outreach", { company: "Acme" })).find((x: any) => x.id === d.id).message, "We are a dynamic team, v2");
+  assert.equal((await call("list_outreach", { company: "Acme" })).items.find((x: any) => x.id === d.id).message, "We are a dynamic team, v2");
 });
 
 test("strategy_scoreboard returns the scoreboard JSON and never writes strategy.json", async () => {
@@ -165,6 +167,13 @@ test("strategy_scoreboard returns the scoreboard JSON and never writes strategy.
   assert.ok(["hold", "widen"].includes(s.gate.verdict));
   assert.ok(Array.isArray(s.personFlags) && Array.isArray(s.followUpsDue));
   assert.equal(existsSync(join(home, "strategy.json")), false, "a read-only tool leaves no file behind");
+});
+
+test("outcome_report is read-only and returns every dimension", async () => {
+  const tools = (await client.listTools()).tools;
+  assert.equal(tools.find(t => t.name === "outcome_report")!.annotations?.readOnlyHint, true);
+  const r = await call("outcome_report");
+  for (const d of ["board", "roleFamily", "outreach", "resume"]) assert.ok(d in (r.dimensions ?? r), d);
 });
 
 test("sync_jobs stands down while the dashboard's auto-sync runs", async () => {

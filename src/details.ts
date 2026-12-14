@@ -10,7 +10,7 @@ import { leverText } from "./sources/lever.js";
 import { recruiteeText } from "./sources/recruitee.js";
 import { workableText } from "./sources/workable.js";
 import { workdayPostingText } from "./sources/workday.js";
-import { escapedHtmlToText, htmlToText } from "./text.js";
+import { detectRemote, escapedHtmlToText, htmlToText, salaryFromDescription, salaryProps } from "./text.js";
 import type { Job } from "./types.js";
 
 const ASHBY_TTL_MS = 10 * 60_000;
@@ -108,8 +108,12 @@ export async function getJobFull(id: string): Promise<Job | undefined> {
   try {
     const text = await fetchFullDescription(job);
     if (!text) return job;
-    setFullDescription(id, text);
-    return { ...job, description: text, descriptionComplete: true };
+    const salary = job.salaryMin == null && job.salaryMax == null ? salaryFromDescription(text) : undefined;
+    const remote = !job.remote && detectRemote(job.location, text);
+    setFullDescription(id, text, { salary, remote });
+    return {
+      ...job, description: text, descriptionComplete: true, ...salaryProps(salary), ...(remote ? { remote } : {}),
+    };
   } catch (e) {
     if (e instanceof NotFoundError) { closeJob(id); return { ...job, open: false }; }
     return job;

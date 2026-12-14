@@ -264,3 +264,193 @@ test("smartrecruiters: hitting the page cap flags truncation and sync does not c
   assert.equal(r.ok, 1); assert.equal(r.closed, 0);
   assert.equal(db.getJob("smartrecruiters:big:late")?.open, true);
 });
+
+test("companyFromSlug: drops slug tails and takes the casing the postings use", async () => {
+  const { companyFromSlug } = await import("../src/text.js");
+  assert.equal(companyFromSlug("miteksystems-2"), "Miteksystems", "a duplicate board's number is not part of the name");
+  assert.equal(companyFromSlug("agi-inc"), "Agi Inc", "a tail word stays when it would leave under 4 letters");
+  assert.equal(companyFromSlug("acme-inc"), "Acme");
+  assert.equal(companyFromSlug("foundationhealthcareers", ["Foundation Health is hiring"]), "Foundation Health", "a glued careers leaving 5+ letters goes");
+  assert.equal(companyFromSlug("scribdinc", ["Scribd is hiring"]), "Scribd", "a glued tail goes when the postings name what is left");
+  assert.equal(companyFromSlug("mazehq", ["Join Maze"]), "Maze");
+  assert.equal(companyFromSlug("resilinc", ["Resilinc maps supply chains for resilience"]), "Resilinc", "never a cut the postings do not use");
+  assert.equal(companyFromSlug("healthtech-1"), "Healthtech");
+  assert.equal(companyFromSlug("ironcladhq"), "Ironclad");
+  assert.equal(companyFromSlug("acme-careers"), "Acme");
+  assert.equal(companyFromSlug("acme-hq"), "Acme");
+  assert.equal(companyFromSlug("resilinc"), "Resilinc", "a tail inside a word is part of the name");
+  assert.equal(companyFromSlug("syncjobs"), "Syncjobs");
+  assert.equal(companyFromSlug("roomhq"), "Roomhq", "a glued hq leaves 5 or more letters, or stays");
+  assert.equal(companyFromSlug("energy-by-5"), "Energy By 5", "never a name ending in by, of, the, and, for");
+  assert.equal(companyFromSlug("friends-of-careers"), "Friends Of Careers");
+  assert.equal(companyFromSlug("zinc"), "Zinc", "a short name keeps its own letters");
+  assert.equal(companyFromSlug("five9", ["Five9 is hiring"]), "Five9", "a digit glued to the name is part of it");
+  assert.equal(companyFromSlug("jump-app", ["see Jumpapp.com"]), "Jump App", "a capital only at the start adds nothing");
+  assert.equal(companyFromSlug("flaglerhealth", ["Flagler-Health.com", "Flagler Health"]), "Flagler Health");
+  assert.equal(companyFromSlug("titan-msp"), "Titan MSP", "no cased name in the text: title case, short known acronyms upper-cased");
+  assert.equal(companyFromSlug("raylu-ai"), "Raylu AI");
+  assert.equal(companyFromSlug("mspa"), "Mspa", "only a whole word is an acronym");
+  assert.equal(companyFromSlug("airops", ["ABOUT AIROPS", "AIROPS", "AirOps is hiring", "see airops.com"]), "AirOps");
+  assert.equal(companyFromSlug("st-labs", ["STLabs builds..."]), "STLabs");
+  assert.equal(companyFromSlug("havocai", ["mail jobs@havocai.com", "HavocAI makes boats", "Havoc AI"]), "HavocAI");
+  assert.equal(companyFromSlug("raylu-ai", ["Raylu builds agents for Raylu customers"]), "Raylu");
+  assert.equal(companyFromSlug("ramp", ["Rampart security"]), "Ramp", "a longer word is not the name");
+});
+
+test("ashby: with no organizationName the company is cased from the postings, and a board list name always wins at sync", async () => {
+  const data = fx("ashby");
+  for (const j of data.jobs) j.descriptionPlain = `ABOUT AIROPS\n\nAirOps helps brands win AI search. ${j.descriptionPlain}`;
+  mock([["ashbyhq.com", data]]);
+  assert.equal((await BOARD_SOURCES.ashby!("airops"))[0].company, "AirOps");
+
+  // an existing row and an imported application stored under the old name "Airops"
+  const id = `ashby:airops:${data.jobs[0].id}`;
+  db.upsertJobs([{ id, ats: "ashby", boardSlug: "airops", company: "Airops", title: "Old title",
+    location: "NYC", remote: false, description: "d", url: "https://x", applyUrl: "https://x" }]);
+  const { importHistory } = await import("../src/history.js");
+  importHistory([{ company: "Airops", title: "Growth Lead", appliedAt: "2026-01-05", status: "submitted" }]);
+
+  mock([["ashbyhq.com", data]]);
+  await sync({ boards: [{ ats: "ashby", slug: "airops" }], feeds: false });
+  assert.equal(db.getJob(id)?.company, "AirOps", "a board with no list name: a re-sync renames the stored row");
+  const prior = await import("../src/prior.js");
+  assert.deepEqual(prior.priorApplications("AirOps").map(p => p.company), ["Airops"], "the application under the old name still matches");
+  mock([["ashbyhq.com", data]]);
+  await sync({ boards: [{ ats: "ashby", slug: "airops", company: "Airops" }], feeds: false });
+  assert.equal(db.getJob(id)?.company, "AirOps", "a list name that is only the slug title-cased is not curated: the board's own name wins");
+
+  // a curated board name still wins
+  mock([["ashbyhq.com", data]]);
+  await sync({ boards: [{ ats: "ashby", slug: "airops", company: "AirOps Inc" }], feeds: false });
+  assert.equal(db.getJob(id)?.company, "AirOps Inc");
+});
+
+test("sameCompany: names a person typed are not cut to a slug base, so two companies never merge", async () => {
+  const { sameCompany } = await import("../src/prior.js");
+  assert.ok(!sameCompany("Resilinc", "Resil"));
+  assert.ok(!sameCompany("Energy By 5", "Energy By"));
+  assert.ok(!sameCompany("Miteksystems 2", "Miteksystems"));
+  assert.ok(sameCompany("Airops", "AirOps"));
+  assert.ok(sameCompany("Raylu Ai", "Raylu"));
+  assert.ok(!sameCompany("Studio 54", "Studio"));
+  assert.ok(!sameCompany("Five9", "Five"));
+  assert.ok(!sameCompany("Tabsy", "Tabs"));
+  assert.ok(!sameCompany("Zinc", "Z"));
+});
+
+test("board sources: a salary past the stored snippet is read from the full posting at sync", async () => {
+  const filler = "We build tools for finance teams and care about craft. ".repeat(40);
+  const gh = fx("greenhouse-jobs");
+  gh.jobs = [{ ...gh.jobs[0], pay_input_ranges: [],
+    content: gh.jobs[0].content + "&lt;p&gt;" + filler + "The base salary range is &lt;strong&gt;$150,000&lt;/strong&gt; &amp;ndash; $190,000 USD.&lt;/p&gt;" }];
+  mock([["/jobs?content=true", gh], ["/boards/airbnb", fx("greenhouse-board")]]);
+  const [g] = await BOARD_SOURCES.greenhouse!("airbnb");
+  assert.ok(!g.description.includes("150,000"), "the salary is past the snippet");
+  assert.deepEqual([g.salaryMin, g.salaryMax], [150000, 190000]);
+
+  const ab = fx("ashby");
+  ab.jobs = [{ ...ab.jobs[0], compensation: undefined, descriptionPlain: filler + "Salary: $140,000 - $180,000" }];
+  mock([["ashbyhq.com", ab]]);
+  const [a] = await BOARD_SOURCES.ashby!("ramp");
+  assert.deepEqual([a.salaryMin, a.salaryMax], [140000, 180000]);
+
+  const lv = fx("lever");
+  lv.splice(1);
+  lv[0] = { ...lv[0], salaryRange: undefined, descriptionPlain: filler, additionalPlain: "The pay range for this role is $120,000 - $160,000 per year." };
+  mock([["api.lever.co", lv]]);
+  const [l] = await BOARD_SOURCES.lever!("palantir");
+  assert.deepEqual([l.salaryMin, l.salaryMax], [120000, 160000]);
+
+  const rc = fx("recruitee");
+  rc.offers = [{ ...rc.offers[0], salary: undefined, description: `<p>${filler}</p>`, requirements: "<p>Pay: $90,000 - $110,000 per year</p>" }];
+  mock([["recruitee.com", rc]]);
+  const [r] = await BOARD_SOURCES.recruitee!("acme");
+  assert.deepEqual([r.salaryMin, r.salaryMax], [90000, 110000]);
+});
+
+test("board names at sync: a curated list name wins; a slug-only list name loses to the ATS's name; else the safe slug rules", async () => {
+  const data = fx("ashby");
+  const job0 = `ashby:ironcladhq:${data.jobs[0].id}`;
+  // 1. curated: differs from the title-cased slug
+  mock([["ashbyhq.com", { ...data, organizationName: "Ironclad" }]]);
+  await sync({ boards: [{ ats: "ashby", slug: "ironcladhq", company: "Ironclad Legal" }], feeds: false });
+  assert.equal(db.getJob(job0)?.company, "Ironclad Legal");
+  // 2. a list name equal to the slug, ignoring case, spaces and hyphens, is not curated: the ATS's own name wins
+  mock([["ashbyhq.com", { ...data, organizationName: "Ironclad" }]]);
+  await sync({ boards: [{ ats: "ashby", slug: "ironcladhq", company: "Ironcladhq" }], feeds: false });
+  assert.equal(db.getJob(job0)?.company, "Ironclad");
+  mock([["ashbyhq.com", { ...data, organizationName: "Agi Inc" }]]);
+  await sync({ boards: [{ ats: "ashby", slug: "agi-inc", company: "AGI-Inc" }], feeds: false });
+  assert.equal(db.getJob(`ashby:agi-inc:${data.jobs[0].id}`)?.company, "Agi Inc");
+  // 3. neither: Lever gives no company name, so the safe slug rules, never a cut-short name
+  const lever = fx("lever");
+  for (const [slug, listed, want] of [["miteksystems-2", "Miteksystems 2", "Miteksystems"], ["resilinc", "Resilinc", "Resilinc"],
+    ["energy-by-5", "Energy By 5", "Energy By 5"], ["agi-inc", "Agi Inc", "Agi Inc"]]) {
+    mock([["api.lever.co", lever]]);
+    await sync({ boards: [{ ats: "lever", slug, company: listed }], feeds: false });
+    assert.equal(db.getJob(`lever:${slug}:${lever[0].id}`)?.company, want, slug);
+  }
+});
+
+test("curated board names: Lever's economicmodeling is Lightcast, and an application under the old name still links", async () => {
+  const curated = (ats: string, slug: string) => loadBoards().find(b => b.ats === ats && b.slug === slug)?.company;
+  assert.equal(curated("lever", "economicmodeling"), "Lightcast");
+  assert.equal(curated("ashby", "titan-msp"), "Titan MSP", "kept apart from ashby:titan, a different company named Titan");
+
+  const data = fx("lever");
+  const id = `lever:economicmodeling:${data[0].id}`;
+  db.upsertJobs([{ id: "lever:economicmodeling:old", ats: "lever", boardSlug: "economicmodeling", company: "Economicmodeling", title: "Sales Engineer",
+    location: "Moscow, ID", remote: false, description: "d", url: "https://x", applyUrl: "https://x" }]);
+  db.setApplication("lever:economicmodeling:old", { status: "submitted", submittedAt: "2026-10-01T00:00:00.000Z" });
+  mock([["api.lever.co", data]]);
+  await sync({ boards: loadBoards().filter(b => b.ats === "lever" && b.slug === "economicmodeling"), feeds: false });
+  assert.equal(db.getJob(id)?.company, "Lightcast", "sync uses the curated name, not Lever's slug");
+  const prior = await import("../src/prior.js");
+  assert.deepEqual(prior.priorApplications("Lightcast").map(p => p.company), ["Economicmodeling"], "the application stored under the old name still matches");
+});
+
+test("repairBoardNames: a slug-form or cut-short name is fixed once; a name already better than the slug form is kept", async () => {
+  const row = (ats: string, slug: string, company: string, id: string, description = "d") =>
+    ({ id: `${ats}:${slug}:${id}`, ats: ats as any, boardSlug: slug, company, title: "Engineer", location: "NYC", remote: false, description, url: "https://x", applyUrl: "https://x" });
+  db.upsertBoards([{ ats: "lever", slug: "resilinc", company: "Resilinc" }, { ats: "lever", slug: "energy-by-5", company: "Energy By 5" },
+    { ats: "ashby", slug: "agi-inc", company: "Agi Inc" }, { ats: "ashby", slug: "ironcladhq", company: "Ironcladhq" },
+    { ats: "ashby", slug: "airops", company: "Airops" }, { ats: "lever", slug: "miteksystems-2", company: "Miteksystems 2" },
+    { ats: "ashby", slug: "foundationhealthcareers", company: "Foundationhealthcareers" }, { ats: "lever", slug: "economicmodeling", company: "Lightcast" }]);
+  db.upsertJobs([
+    // cut short by the first rule: fixed
+    row("lever", "resilinc", "Resil", "v1"), row("lever", "energy-by-5", "Energy By", "v2"), row("ashby", "agi-inc", "Agi", "v3"),
+    // already better than the slug form: kept
+    row("ashby", "ironcladhq", "Ironclad", "v4"), row("ashby", "airops", "AirOps", "v5"), row("lever", "miteksystems-2", "Miteksystems", "v6"),
+    row("ashby", "foundationhealthcareers", "Foundation Health", "v7", "Foundation Health is hiring"), row("lever", "resilinc", "Resilinc Corp", "v8"),
+    row("ashby", "andromedasurgical", "Andromeda Surgical", "v14"), row("ashby", "arq", "ARQ", "v15"),
+    row("ashby", "scribdinc", "Scribd", "v16", "Scribd is hiring"), row("ashby", "mazehq", "Maze", "v17", "Join Maze"), row("ashby", "healthtech-1", "Healthtech", "v18"),
+    // the bare slug form (a v2 run's output): the safe slug rules, cased from the postings
+    row("lever", "brillio-2", "Brillio 2", "v9"), row("ashby", "titan-msp", "Titan Msp", "v10"), row("ashby", "airops", "Airops", "v11", "AirOps is hiring"),
+    // a curated list name wins; a name the board gave is never touched
+    row("lever", "economicmodeling", "Economicmodeling", "v12"), row("greenhouse", "acme", "Acme Robotics", "v13"),
+  ]);
+  db.getDb().exec("DELETE FROM kv WHERE k = 'slug_names_v3'");
+  db.closeDb();
+  const name = (id: string) => db.getJob(id)?.company;
+  assert.equal(name("lever:resilinc:v1"), "Resilinc");
+  assert.equal(name("lever:energy-by-5:v2"), "Energy By 5");
+  assert.equal(name("ashby:agi-inc:v3"), "Agi Inc");
+  assert.equal(name("ashby:ironcladhq:v4"), "Ironclad");
+  assert.equal(name("ashby:airops:v5"), "AirOps");
+  assert.equal(name("lever:miteksystems-2:v6"), "Miteksystems");
+  assert.equal(name("ashby:foundationhealthcareers:v7"), "Foundation Health");
+  assert.equal(name("lever:resilinc:v8"), "Resilinc Corp", "a name no slug rule wrote is left alone");
+  assert.equal(name("ashby:andromedasurgical:v14"), "Andromeda Surgical", "word breaks the slug lacks make a name better than it");
+  assert.equal(name("ashby:arq:v15"), "ARQ", "so does casing");
+  for (const [id, want] of [["ashby:scribdinc:v16", "Scribd"], ["ashby:mazehq:v17", "Maze"], ["ashby:healthtech-1:v18", "Healthtech"]])
+    assert.equal(name(id), want, "a cut the postings use is not cut short");
+  assert.equal(name("lever:brillio-2:v9"), "Brillio");
+  assert.equal(name("ashby:titan-msp:v10"), "Titan MSP");
+  assert.equal(name("ashby:airops:v11"), "AirOps");
+  assert.equal(name("lever:economicmodeling:v12"), "Lightcast");
+  assert.equal(name("greenhouse:acme:v13"), "Acme Robotics");
+  assert.ok(db.kvGet("slug_names_v3"), "recorded as done");
+  db.getDb().prepare("UPDATE jobs SET company = 'Resil' WHERE id = 'lever:resilinc:v1'").run();
+  db.closeDb();
+  assert.equal(name("lever:resilinc:v1"), "Resil", "runs once per database");
+});
