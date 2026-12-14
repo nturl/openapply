@@ -82,6 +82,7 @@ openapply init [resume-file]   set up your profile (imports a resume if given)
 openapply sync [--no-feeds]    refresh the local job index (about 8,700 boards; a few minutes)
 openapply search <words...>    search open roles
 openapply matches [n]          roles ranked against your profile
+openapply export-history [--format history|tracker]  export dated application history as JSON
 openapply outcomes --json <file>  record employer replies read from mail (rejections, interviews); a replay is a no-op
 openapply scoreboard [--json]  this week's sends and conversations against your targets, 48-hour person flags, follow-ups, the decision gate
 openapply scoreboard --init-config [file]  write strategy.json (targets, lead companies, milestones, gate) once; never overwrites
@@ -102,10 +103,21 @@ Run it as `node dist/cli.js ...` or `npm link` once to get `openapply` on your P
 | Research | `company_brief`, `hiring_signals` |
 | Tailoring | `get_tailoring_brief`, `save_application_pack`, `get_application_pack`, `draft_why_us` |
 | Applying | `inspect_application`, `fill_application`, `submit_application`, `close_browser` |
-| Tracking | `save_job`, `update_application`, `list_applications`, `pipeline_summary`, `log_event`, `open_dashboard`, `strategy_scoreboard` (read-only) |
+| Tracking | `save_job`, `update_application`, `list_applications`, `export_history`, `pipeline_summary`, `log_event`, `open_dashboard`, `strategy_scoreboard` (read-only) |
 | Outreach | `get_outreach_brief`, `log_outreach`, `update_outreach`, `list_outreach`, `due_follow_ups` |
 
 Plus a `find_and_apply` prompt. The server also ships instructions that tell the agent the flow and the approval rule.
+
+## Export application history
+
+```sh
+openapply export-history > history.json
+openapply export-history --format tracker > tracker.json
+```
+
+The default `history` format uses the existing `import-history` record schema. The optional `tracker` format is designed for external application trackers: versioned JSON with `source`, `external_id` (stable opaque ID), `company_name`, `job_title`, `date_applied`, `job_link` when available, `status`, `source_status`, and `updated_at`. `submitted` maps to `applied`; interview, offer and rejection retain their meaning. Withdrawn and ghosted records carry a null mapped status and preserve the original status for review instead of silently changing it.
+
+Both formats export only dated, recorded submissions and their later outcomes, including imported history. The export does not independently verify employer receipt. It omits drafts, undated records, private notes, resumes, browser data, and approval codes. To avoid leaking private URL parameters, posting links containing credentials, queries or fragments are omitted. The default file can be imported with `openapply import-history history.json`; the existing importer has its usual URL/company/title matching limitations. Review the records before importing or sharing. No network calls or external writes occur. MCP clients can request the same output via `export_history` with optional `format`.
 
 ## How it works
 

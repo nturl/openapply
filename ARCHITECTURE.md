@@ -181,11 +181,12 @@ HTTP API (JSON, 127.0.0.1 only, default port 4646). The dashboard is a static pa
 
 Job ids contain `:` and must be `encodeURIComponent`-ed in paths.
 
-### History import + duplicate guard
+### History import/export + duplicate guard
 
 ```ts
 // src/history.ts  (MCP import_history, CLI `openapply import-history <file>`)
 export function importHistory(records: Array<{ company; title; appliedAt; status; url? }>): { created; attached; unchanged };
+export function exportHistory(format?: "history" | "tracker"): { records: HistoryRecord[] } | { schema_version: 1; source: "openapply"; records: TrackerHistoryRecord[] }; // CLI export-history, MCP export_history
 // src/prior.ts
 export function priorApplications(company: string, title?: string, excludeJobId?: string): PriorApplication[];
 export function assertNotDuplicate(jobId: string, force?: boolean): void;   // throws DuplicateApplicationError
@@ -198,6 +199,7 @@ export function assertNotDuplicate(jobId: string, force?: boolean): void;   // t
   creates the application), and an `imported` event. History is the lowest authority: it sets the status only of an application that has not gone in yet
   (none, saved, drafted, filled, approved, needs_human, or withdrawn without a submit date), never of one that has, so a second run changes nothing and
   never undoes progress made in OpenApply. Import events stay out of the pipeline's `recent` feed.
+- Export reads only dated submitted-or-later records, projects an allowlist of fields, and omits potentially private URLs. History uses the importer schema; tracker JSON preserves a stable opaque external ID and maps supported statuses while retaining the source status. No external calls or application mutations.
 - Companies compare after lowercasing, dropping punctuation and trailing Inc/LLC/Ltd/Corp/Co/AI/Labs/HQ/Technologies, plus "(formerly X)" and a small
   alias table in `prior.ts`. Whole names must match, so Acme never matches Acmeville. Titles are similar at >= 60% word overlap (Jaccard) after dropping
   level words (Senior, Staff...) and filler (words in parentheses count, so Frontend and Backend differ); "Forward Deployed Engineer" vs "Delivery Strategist" shares nothing, so it is a warning, not a block.

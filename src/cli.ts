@@ -13,6 +13,7 @@ const HELP = `openapply: free, local job-search agent toolkit
   openapply search <words...>    search open roles
   openapply matches [n]          roles ranked against your profile
   openapply import-history <file>  record past applications from JSON ([...] or {"records": [...]})
+  openapply export-history [--format history|tracker]  export dated submissions as JSON to stdout
   openapply outcomes --json <file>  record employer replies read from mail ([...] or {"items": [...]}), prints the report as JSON
   openapply scoreboard [--json]  this week's sends and conversations against the strategy (strategy.json), 48-hour flags, follow-ups, the gate
   openapply scoreboard --init-config [file]  write strategy.json from a strategy file (or the generic defaults); never overwrites
@@ -70,6 +71,13 @@ async function main() {
       const data = JSON.parse(readFileSync(rest[0], "utf8"));
       const r = importHistory(Array.isArray(data) ? data : data.records);
       console.log(`created ${r.created}, attached ${r.attached}, unchanged ${r.unchanged}`);
+      return;
+    }
+    case "export-history": {
+      const { exportHistory } = await import("./history.js");
+      const format = rest.length === 0 ? "history" : rest[0] === "--format" && rest.length === 2 ? rest[1] : undefined;
+      if (format !== "history" && format !== "tracker") throw new Error("Usage: openapply export-history [--format history|tracker]");
+      console.log(JSON.stringify(exportHistory(format), null, 2));
       return;
     }
     case "outcomes": {
